@@ -1,0 +1,100 @@
+import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { FolderOpen, LoaderCircle, Play, Settings2 } from "lucide-react";
+import { isTauri } from "@tauri-apps/api/core";
+import { Button } from "@/components/ui/button";
+import { getDownloadMessages, type LanguageCode } from "@/lib/i18n";
+import { BatchLinksDialog } from "./BatchLinksDialog";
+import { DownloadComposer } from "./DownloadComposer";
+import { DownloadQueue } from "./DownloadQueue";
+import { DownloadSettings } from "./DownloadSettings";
+import { downloadLabels } from "./messages";
+import type { DownloadTask } from "./queue";
+import { TaskCard } from "./TaskCard";
+import { useDownloadComposer } from "./useDownloadComposer";
+import { useDownloadQueue } from "./useDownloadQueue";
+
+type DownloadPageProps = {
+  language: LanguageCode;
+  active: boolean;
+  queue: DownloadTask[];
+  setQueue: Dispatch<SetStateAction<DownloadTask[]>>;
+  downloading: boolean;
+  onStartDownloads: () => Promise<void>;
+};
+
+export function DownloadPage({ language, active, queue, setQueue, downloading, onStartDownloads }: DownloadPageProps) {
+  const native = isTauri();
+  const t = useMemo(() => getDownloadMessages(language), [language]);
+  const labels = useMemo(() => downloadLabels(language), [language]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const downloads = useDownloadQueue({ queue, setQueue, downloading });
+  const changeFilter = downloads.changeFilter;
+  const onEnqueued = useCallback(() => changeFilter("all"), [changeFilter]);
+  const composer = useDownloadComposer({ queue, setQueue, native, onEnqueued });
+  const openAuth = useCallback(() => setSettingsOpen(true), []);
+
+  return (
+    <main aria-label={t.download} hidden={!active} className="@container min-h-0 min-w-0 flex-1 flex-col data-[active=true]:flex" data-active={active}>
+      <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+        <div className="mx-auto w-full max-w-5xl space-y-4 px-3 py-3 @lg:space-y-5 @lg:px-6 @lg:py-5">
+          <DownloadComposer t={t} workspace={labels.workspace} link={composer.link}
+            error={composer.linkError === "queueFull" ? labels.queueFull : composer.linkError && t[composer.linkError]}
+            canPaste={native || Boolean(navigator.clipboard?.readText)} mode={composer.mode} quality={composer.quality}
+            format={composer.format} onLinkChange={composer.changeLink} onSubmit={composer.addLink} onPaste={composer.pasteLink}
+            onBatch={() => setBatchOpen(true)} onModeChange={composer.setMode} onQualityChange={composer.changeQuality}
+            onFormatChange={composer.mode === "video" ? composer.setVideoFormat : composer.setAudioFormat} />
+          <DownloadQueue t={t} labels={labels} counts={downloads.counts} filter={downloads.filter}
+            selecting={downloads.selecting} selectable={downloads.selectable} selectedIds={downloads.visibleSelectedIds}
+            hasTasks={queue.length > 0} native={native}
+            onAddTask={() => document.getElementById("download-link")?.focus()} onShowAll={() => changeFilter("all")}
+            onFilter={changeFilter} onToggleSelection={downloads.toggleSelection}
+            onSelectAll={downloads.selectAll} onRemoveSelected={() => downloads.removeTasks(downloads.visibleSelectedIds)}>
+            {downloads.visibleTasks.map((task) => (
+              <TaskCard key={task.id} task={task} t={t} labels={labels} native={native}
+                selecting={downloads.selecting} selected={downloads.selectedIds.has(task.id)}
+                cancelling={Boolean(task.submitted && downloads.cancelling.has(task.id))}
+                actionError={task.submitted && downloads.cancelError === task.id ? labels.cancelErrorText
+                  : downloads.folderError === task.id ? labels.folderError : undefined}
+                onSelect={downloads.selectTask} onResolution={downloads.changeResolution} onRetryPreview={downloads.retryPreview}
+                onAuth={openAuth} onOpenFolder={downloads.openFolder} onReplaceLink={task.needsLink ? downloads.replaceLink : undefined}
+                onCancel={downloads.cancelTask} onRemove={downloads.removeTask} />
+            ))}
+          </DownloadQueue>
+        </div>
+      </div>
+      <footer className="shrink-0 border-t bg-background">
+        <div className="mx-auto w-full max-w-5xl px-3 py-2.5 @lg:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <Button type="button" variant="ghost" size="sm" aria-label={labels.directory.open} title={native ? labels.directory.open : t.unavailable}
+                disabled={!native || downloads.openingDirectory} onClick={() => void downloads.openDirectory()}>
+                <FolderOpen aria-hidden="true" />
+                <span className="hidden @md:inline">{labels.directory.name}</span>
+              </Button>
+              <Button type="button" variant="ghost" size="sm" aria-label={labels.settings} title={native ? labels.settings : t.unavailable}
+                disabled={!native} onClick={openAuth}>
+                <Settings2 aria-hidden="true" />
+                <span className="hidden @2xl:inline">{labels.settings}</span>
+              </Button>
+            </div>
+            <Button type="button" className="h-9" disabled={!native || downloading || !downloads.runnable} title={!native ? t.unavailable : undefined}
+              onClick={() => {
+                downloads.prepareForStart();
+                void onStartDownloads();
+              }}>
+              {downloading ? <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" /> : <Play aria-hidden="true" />}
+              {downloading ? t.running : t.start}
+              {!downloading && downloads.runnable > 0 && <span className="rounded bg-primary-foreground/10 px-1.5 text-xs tabular-nums">{downloads.runnable}</span>}
+            </Button>
+          </div>
+          {downloads.directoryError && <p role="alert" className="mt-1 text-xs text-destructive">{labels.directory.failed}</p>}
+        </div>
+      </footer>
+      <BatchLinksDialog open={active && batchOpen} onOpenChange={setBatchOpen} t={t} queue={queue}
+        queueFull={labels.queueFull} onAdd={composer.enqueue} />
+      <DownloadSettings language={language} open={active && settingsOpen} onOpenChange={setSettingsOpen}
+        onSaved={downloads.invalidatePreviews} />
+    </main>
+  );
+}

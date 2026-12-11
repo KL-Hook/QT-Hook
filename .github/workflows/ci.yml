@@ -1,0 +1,390 @@
+name: Desktop CI and release
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+  pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUN_VERSION: '1.4.5'
+
+jobs:
+  frontend:
+    name: Frontend checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/cache@v5
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-bun-
+      - name: Check tagged release version
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version=$(bun -e 'console.log((await Bun.file("src-tauri/tauri.conf.json").json()).version)')
+          if [[ "$RELEASE_TAG" != "v$version" ]]; then
+            echo "Tag must match Tauri version: v$version" >&2
+            exit 1
+          fi
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+      - name: Run frontend tests
+        run: bun run test
+      - name: Check TypeScript and build frontend
+        run: |
+          bun run typecheck
+          bun run build
+      - name: Upload frontend assets
+        uses: actions/upload-artifact@v6
+        with:
+          name: frontend-dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 1
+
+  native:
+    name: Native checks (${{ matrix.platform }})
+    needs: frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - platform: windows-x64
+            runner: windows-2022
+            target: x86_64-pc-windows-msvc
+          - platform: macos-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            dmg_name: QT-Hook-Mac-Apple-Silicon.dmg
+            dmg_arch: arm64
+          - platform: macos-intel
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            dmg_name: QT-Hook-Mac-Intel.dmg
+            dmg_arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+      TAURI_SKIP_FRONTEND_BUILD: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: frontend-dist
+          path: dist
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          shared-key: ${{ matrix.target }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/cache@v5
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-bun-
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev build-essential pkg-config
+      - name: Set up native Rust toolchain
+        run: |
+          rustup toolchain install "stable-$RUST_TARGET" --profile minimal --component rustfmt --component clippy
+          rustup default "stable-$RUST_TARGET"
+          rustc -vV
+          [[ "$(rustc --print host-tuple)" == "$RUST_TARGET" ]]
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+      - name: Run Rust tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Run strict Clippy
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Build Linux packages
+        if: runner.os == 'Linux'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bun run tauri build --ci --target "$RUST_TARGET" --bundles deb,appimage --config src-tauri/tauri.release.conf.json -- --locked
+      - name: Stage Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          shopt -s nullglob
+          deb=(src-tauri/target/"$RUST_TARGET"/release/bundle/deb/*.deb)
+          appimage=(src-tauri/target/"$RUST_TARGET"/release/bundle/appimage/*.AppImage)
+          appimage_sig=(src-tauri/target/"$RUST_TARGET"/release/bundle/appimage/*.AppImage.sig)
+          [[ ${#deb[@]} -eq 1 && -s "${deb[0]}" ]]
+          [[ ${#appimage[@]} -eq 1 && -s "${appimage[0]}" ]]
+          [[ ${#appimage_sig[@]} -eq 1 && -s "${appimage_sig[0]}" ]]
+          mkdir -p release-assets
+          cp "${deb[0]}" release-assets/QT-Hook-Linux.deb
+          install -m 755 "${appimage[0]}" release-assets/QT-Hook-Linux.AppImage
+          cp "${appimage_sig[0]}" release-assets/QT-Hook-Linux.AppImage.sig
+      - name: Build and check the Linux Flatpak
+        if: runner.os == 'Linux' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
+        env:
+          FLATPAK_ID: top.hook.TauriHook
+          GNOME_RUNTIME: '50'
+        run: |
+          sudo apt-get install -y flatpak
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            "org.gnome.Platform//$GNOME_RUNTIME" "org.gnome.Sdk//$GNOME_RUNTIME"
+
+          work=$(mktemp -d "$RUNNER_TEMP/tauri-flatpak.XXXXXX")
+          build="$work/build"
+          repo="$work/repo"
+          package="$work/deb"
+          dpkg-deb -x release-assets/QT-Hook-Linux.deb "$package"
+          flatpak build-init "$build" "$FLATPAK_ID" org.gnome.Sdk org.gnome.Platform "$GNOME_RUNTIME"
+          install -Dm755 "$package/usr/bin/tauri-hook" "$build/files/bin/tauri-hook"
+          if [[ -d "$package/usr/lib" ]]; then
+            cp -a "$package/usr/lib" "$build/files/"
+          fi
+          desktop_files=("$package"/usr/share/applications/*.desktop)
+          [[ ${#desktop_files[@]} -eq 1 && -s "${desktop_files[0]}" ]]
+          desktop="$build/files/share/applications/$FLATPAK_ID.desktop"
+          install -Dm644 "${desktop_files[0]}" "$desktop"
+          sed -i -e "s/^Icon=.*/Icon=$FLATPAK_ID/" -e 's|^Exec=/usr/bin/|Exec=|' "$desktop"
+          install -Dm644 src-tauri/icons/128x128.png \
+            "$build/files/share/icons/hicolor/128x128/apps/$FLATPAK_ID.png"
+          flatpak build-finish --command=tauri-hook --share=network --share=ipc \
+            --socket=wayland --socket=fallback-x11 --device=dri \
+            --filesystem=xdg-download --talk-name=org.kde.StatusNotifierWatcher "$build"
+          flatpak build-export "$repo" "$build" stable
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            "$repo" release-assets/QT-Hook-Linux.flatpak "$FLATPAK_ID" stable
+          flatpak install --user -y --noninteractive --bundle release-assets/QT-Hook-Linux.flatpak
+          flatpak run --command=sh "$FLATPAK_ID" -ec '
+            libraries=$(ldd /app/bin/tauri-hook)
+            printf "%s\n" "$libraries"
+            case "$libraries" in *"not found"*) exit 1 ;; esac
+          '
+      - name: Build Windows installers
+        if: runner.os == 'Windows'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bun run tauri build --ci --target "$RUST_TARGET" --bundles nsis,msi --config src-tauri/tauri.release.conf.json -- --locked
+      - name: Stage Windows installers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $nsis = @(Get-ChildItem -Path "src-tauri/target/$env:RUST_TARGET/release/bundle/nsis" -Filter '*-setup.exe' -File)
+          $msi = @(Get-ChildItem -Path "src-tauri/target/$env:RUST_TARGET/release/bundle/msi" -Filter '*.msi' -File)
+          $sig = @(Get-ChildItem -Path "src-tauri/target/$env:RUST_TARGET/release/bundle/nsis" -Filter '*-setup.exe.sig' -File)
+          if ($nsis.Count -ne 1 -or $nsis[0].Length -eq 0) { throw 'Expected one nonempty NSIS installer' }
+          if ($msi.Count -ne 1 -or $msi[0].Length -eq 0) { throw 'Expected one nonempty MSI installer' }
+          if ($sig.Count -ne 1 -or $sig[0].Length -eq 0) { throw 'Expected one nonempty NSIS signature' }
+          New-Item -ItemType Directory -Path release-assets -Force | Out-Null
+          Copy-Item -LiteralPath $nsis[0].FullName -Destination release-assets/QT-Hook-Windows-Setup.exe
+          Copy-Item -LiteralPath $msi[0].FullName -Destination release-assets/QT-Hook-Windows.msi
+          Copy-Item -LiteralPath $sig[0].FullName -Destination release-assets/QT-Hook-Windows-Setup.exe.sig
+      - name: Smoke-test Windows install and startup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $bundle = "src-tauri/target/$env:RUST_TARGET/release/bundle/nsis"
+          $installer = Get-ChildItem -Path $bundle -Filter '*-setup.exe' -File | Select-Object -First 1
+          $destination = Join-Path $env:RUNNER_TEMP 'qt-hook-smoke'
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$destination" -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "NSIS installer exited with $($setup.ExitCode)" }
+          $exe = Join-Path $destination 'tauri-hook.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Installed executable not found: $exe" }
+          $app = Start-Process -FilePath $exe -PassThru
+          try {
+            if ($app.WaitForExit(10000)) { throw "Installed app exited during startup with $($app.ExitCode)" }
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -InputObject $app }
+          }
+      - name: Build macOS disk image
+        if: runner.os == 'macOS'
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        run: bun run tauri build --ci --target "$RUST_TARGET" --bundles dmg -- --locked
+      - name: Smoke-test macOS install and startup
+        if: runner.os == 'macOS'
+        env:
+          DMG_ARCH: ${{ matrix.dmg_arch }}
+          DMG_NAME: ${{ matrix.dmg_name }}
+        timeout-minutes: 5
+        run: |
+          shopt -s nullglob
+          images=(src-tauri/target/"$RUST_TARGET"/release/bundle/dmg/*.dmg)
+          if [[ ${#images[@]} -ne 1 ]]; then
+            echo "Expected one disk image, got ${#images[@]}" >&2
+            exit 1
+          fi
+          work=$(mktemp -d "$RUNNER_TEMP/qt-hook-smoke.XXXXXX")
+          mount="$work/mount"
+          installed="$work/Applications/QT-Hook.app"
+          pid=''
+          mounted=false
+          cleanup() {
+            if [[ -n "$pid" ]]; then
+              kill "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+            fi
+            if "$mounted"; then hdiutil detach "$mount" || true; fi
+          }
+          trap cleanup EXIT
+          mkdir -p "$mount" "$work/Applications"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "${images[0]}"
+          mounted=true
+          ditto "$mount/QT-Hook.app" "$installed"
+          hdiutil detach "$mount"
+          mounted=false
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$installed/Contents/Info.plist")
+          executable="$installed/Contents/MacOS/$executable"
+          [[ -x "$executable" && "$(lipo -archs "$executable")" == "$DMG_ARCH" ]]
+          "$executable" > "$work/startup.log" 2>&1 &
+          pid=$!
+          sleep 10
+          if ! kill -0 "$pid" 2>/dev/null; then
+            cat "$work/startup.log" >&2
+            echo 'Installed app exited during startup' >&2
+            exit 1
+          fi
+          mkdir -p release-assets
+          cp "${images[0]}" "release-assets/$DMG_NAME"
+      - name: Upload staged installers
+        uses: actions/upload-artifact@v6
+        with:
+          name: packages-${{ matrix.platform }}
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    name: Stage GitHub Release draft
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: native
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: packages-*
+          path: release-assets
+          merge-multiple: true
+      - name: Generate updater manifest
+        working-directory: release-assets
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, pathlib
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+          version = tag.removeprefix("v").split("+")[0]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          mapping = {
+              "QT-Hook-Windows-Setup.exe": "windows-x86_64",
+              "QT-Hook-Linux.AppImage": "linux-x86_64",
+          }
+          platforms = {}
+          for asset, platform in mapping.items():
+              sig = pathlib.Path(asset + ".sig")
+              if sig.is_file() and pathlib.Path(asset).is_file():
+                  platforms[platform] = {
+                      "signature": sig.read_text().strip(),
+                      "url": f"{base}/{asset}",
+                  }
+          if not platforms:
+              raise SystemExit("no updater artifacts found")
+          manifest = {
+              "version": version,
+              "notes": "See the release notes for details.",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": platforms,
+          }
+          pathlib.Path("latest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+          PY
+          cat latest.json
+      - name: Verify and upload individual release assets
+        working-directory: release-assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_NOTES: |
+            - Windows x64: choose the MSI or EXE installer. The unsigned installers may trigger SmartScreen. Install yt-dlp and FFmpeg separately if they are unavailable on your system.
+        run: |
+          set -euo pipefail
+          packages=(
+            QT-Hook-Mac-Apple-Silicon.dmg
+            QT-Hook-Mac-Intel.dmg
+            QT-Hook-Windows.msi
+            QT-Hook-Windows-Setup.exe
+            QT-Hook-Windows-Setup.exe.sig
+            QT-Hook-Linux.deb
+            QT-Hook-Linux.flatpak
+            QT-Hook-Linux.AppImage
+            QT-Hook-Linux.AppImage.sig
+            latest.json
+          )
+          for package in "${packages[@]}"; do
+            if [[ ! -s "$package" ]]; then
+              echo "Missing or empty release asset: $package" >&2
+              exit 1
+            fi
+          done
+          sha256sum "${packages[@]}" > SHA256SUMS
+
+          tag="$GITHUB_REF_NAME"
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+            if [[ "$draft" != true ]]; then
+              echo "Release $tag is already published." >&2
+              exit 1
+            fi
+            gh release upload "$tag" "${packages[@]}" SHA256SUMS --clobber
+          else
+            args=(--draft --verify-tag --title "$tag" --notes "$RELEASE_NOTES")
+            if [[ "${tag%%+*}" == *-* ]]; then args+=(--prerelease); fi
+            gh release create "$tag" "${args[@]}" "${packages[@]}" SHA256SUMS
+          fi

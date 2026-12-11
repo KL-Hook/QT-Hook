@@ -1,0 +1,69 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "QT-Hook",
+  "mainBinaryName": "tauri-hook",
+  "version": "0.1.3",
+  "identifier": "top.hook",
+  "build": {
+    "beforeDevCommand": "bun run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "bun run scripts/build-tauri-frontend.ts",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "QT-Hook",
+        "create": false,
+        "width": 920,
+        "height": 600,
+        "minWidth": 560,
+        "minHeight": 400,
+        "decorations": false,
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": ["'none'"],
+        "script-src": ["'self'"],
+        "style-src": ["'self'", "'unsafe-inline'"],
+        "font-src": ["'self'"],
+        "img-src": [
+          "https://i.ytimg.com",
+          "https://i0.hdslb.com",
+          "https://i1.hdslb.com",
+          "https://i2.hdslb.com",
+          "blob:"
+        ],
+        "connect-src": ["ipc:", "http://ipc.localhost"],
+        "base-uri": ["'none'"],
+        "form-action": ["'none'"],
+        "frame-ancestors": ["'none'"]
+      },
+      "devCsp": {}
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "appimage", "nsis", "msi", "dmg"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYxMzM3NTIyQkVFNzMwRTYKUldUbU1PZStJblV6OFNPa0dyaVRZT09EdTFsS2pvM1YxeHVmWkRHR0MwMi9YYlEzQ0VWZE1sSzEK",
+      "endpoints": [
+        "https://github.com/KL-Hook/QT-Hook/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}
