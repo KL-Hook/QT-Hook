@@ -1,4 +1,4 @@
-import { Download, Package, Puzzle, Settings } from "lucide-react";
+import { Download, Package, Settings, Wrench } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
 import { QTHook_Icon } from "@/components/icons";
 import {
@@ -14,7 +14,7 @@ import {
 import { getDownloadMessages, translations, type LanguageCode } from "@/lib/i18n";
 import { startWindowDrag } from "@/lib/window";
 
-export type Page = "download" | "plugins" | "dependencies" | "settings";
+export type Page = "download" | "tools" | "dependencies" | "settings";
 
 export function AppSidebar({ language, page, onPageChange }: {
   language: LanguageCode;
@@ -26,7 +26,7 @@ export function AppSidebar({ language, page, onPageChange }: {
   const { setOpenMobile } = useSidebar();
   const pages = [
     { id: "download", label: messages.download, icon: Download },
-    { id: "plugins", label: messages.plugins, icon: Puzzle },
+    { id: "tools", label: messages.tools, icon: Wrench },
     { id: "dependencies", label: messages.dependencies, icon: Package },
   ] as const;
   function navigate(next: Page) {

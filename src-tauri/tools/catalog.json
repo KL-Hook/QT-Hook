@@ -1,0 +1,22 @@
+{
+  "tools": [
+    {
+      "id": "winhole",
+      "name": "WinHole",
+      "version": "0.1.0",
+      "description": {
+        "en": "Cuts a see-through circular hole into the window under the cursor. Scroll to resize.",
+        "zh-Hans": "在当前窗口鼠标位置挖出透明圆孔，滚轮调节孔的大小。",
+        "zh-Hant": "在目前視窗滑鼠位置挖出透明圓孔，滾輪調整孔的大小。"
+      },
+      "homepage": "https://github.com/KL-Hook/winhole",
+      "platforms": {
+        "windows-x86_64": {
+          "url": "https://github.com/KL-Hook/winhole/releases/download/v0.1.0/winhole.exe",
+          "sha256": "eef536e8fa63aa21d86fe5af786d129cf4cd1f6d2da1e43ecdd9e5edf2fe0c02",
+          "executable": "winhole"
+        }
+      }
+    }
+  ]
+}

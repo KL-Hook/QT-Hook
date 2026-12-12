@@ -229,17 +229,36 @@ pub(crate) async fn install_ffmpeg(
     Ok(dependencies::source_status(&dir, Dependency::Ffmpeg))
 }
 
+/// 托管构建随应用固定发布：只要本地记录的摘要不是本版本内置的摘要，就需要更新。
+fn needs_update(dir: &Path) -> bool {
+    match fs::read_to_string(dir.join(ACTIVE)) {
+        Ok(active) => active.trim() != ARCHIVE_SHA256,
+        Err(_) => true,
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn check_ffmpeg_update(window: WebviewWindow) -> Result<bool, String> {
     super::require_main(&window)?;
     let dir = dependencies::directory(&window)?;
-    Ok(!matches!(managed_status(&dir), SystemBinary::Ready { .. }))
+    Ok(needs_update(&dir))
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn update_check_compares_the_installed_build_digest() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        assert!(needs_update(dir), "未安装时应提示安装");
+        fs::write(dir.join(ACTIVE), "b".repeat(64)).unwrap();
+        assert!(needs_update(dir), "旧构建应提示更新");
+        fs::write(dir.join(ACTIVE), ARCHIVE_SHA256).unwrap();
+        assert!(!needs_update(dir), "已是最新构建时不应提示更新");
+    }
 
     #[test]
     fn marks_installed_binaries_executable() {

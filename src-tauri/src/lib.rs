@@ -6,6 +6,7 @@ mod download_desktop;
 mod ffmpeg;
 mod network;
 mod release;
+mod tools;
 mod tray;
 mod tray_language;
 mod window_size;
@@ -243,6 +244,14 @@ pub fn run() {
             download::run_download_queue,
             download::cancel_download,
             download::pause_downloads,
+            tools::list_tools,
+            tools::get_tool_settings,
+            tools::save_tool_settings,
+            tools::install_tool,
+            tools::install_tool_from_file,
+            tools::uninstall_tool,
+            tools::launch_tool,
+            tools::stop_tool,
             dependencies::get_ytdlp_status,
             dependencies::check_ytdlp_stable_update,
             dependencies::get_dependency_source,
@@ -262,6 +271,7 @@ pub fn run() {
         Ok(app) => app.run(|app, event| {
             if let RunEvent::Exit = event {
                 download::shutdown_downloads();
+                tools::shutdown_tools();
             }
             if let RunEvent::Exit = event
                 && let Some(state) = app.try_state::<DesktopState>()

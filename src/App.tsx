@@ -16,6 +16,7 @@ import "./App.css";
 
 const DownloadPage = lazy(() => import("@/features/downloads/DownloadPage").then((module) => ({ default: module.DownloadPage })));
 const DependenciesPage = lazy(() => import("@/features/dependencies/DependenciesPage").then((module) => ({ default: module.DependenciesPage })));
+const ToolsPage = lazy(() => import("@/features/tools/ToolsPage").then((module) => ({ default: module.ToolsPage })));
 const SettingsPage = lazy(() => import("@/features/settings/SettingsPage").then((module) => ({ default: module.SettingsPage })));
 
 function App({ initialQueue }: { initialQueue: ReturnType<typeof loadQueue> }) {
@@ -85,11 +86,10 @@ function App({ initialQueue }: { initialQueue: ReturnType<typeof loadQueue> }) {
             <DependenciesPage language={language} active={page === "dependencies"} />
           </Suspense>
         )}
-        {page === "plugins" ? (
-          <main className="grid min-h-0 flex-1 place-items-center px-4 text-sm text-muted-foreground">
-            {pageMessages.noPlugins}
-          </main>
-        ) : page === "settings" ? (
+        <Suspense fallback={page === "tools" && <main className="min-h-0 flex-1" aria-busy="true" />}>
+          <ToolsPage language={language} active={page === "tools"} />
+        </Suspense>
+        {page === "settings" ? (
           <Suspense fallback={<main className="min-h-0 flex-1" aria-busy="true" />}>
             <SettingsPage language={language} colorScheme={colorScheme}
               onColorSchemeChange={appearance.changeColorScheme} onLanguageChange={appearance.changeLanguage}
