@@ -1,19 +1,16 @@
 name: Desktop CI and release
 
 on:
+  # 推送 v* 标签，或在网页手动触发并填入 release_tag，都会生成 Release 草稿。
   push:
-    branches:
-      - '**'
     tags:
       - 'v*'
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-  pull_request:
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Tag for a signed release draft, e.g. v0.1.4. Leave empty for CI only.'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -44,9 +41,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-bun-
       - name: Check tagged release version
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           version=$(bun -e 'console.log((await Bun.file("src-tauri/tauri.conf.json").json()).version)')
           if [[ "$RELEASE_TAG" != "v$version" ]]; then
@@ -143,7 +140,7 @@ jobs:
       - name: Build Linux packages
         if: runner.os == 'Linux'
         env:
-          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -157,7 +154,7 @@ jobs:
       - name: Stage Linux packages
         if: runner.os == 'Linux'
         env:
-          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '' }}
         run: |
           shopt -s nullglob
           deb=(src-tauri/target/"$RUST_TARGET"/release/bundle/deb/*.deb)
@@ -173,7 +170,7 @@ jobs:
             cp "${appimage_sig[0]}" release-assets/QT-Hook-Linux.AppImage.sig
           fi
       - name: Build and check the Linux Flatpak
-        if: runner.os == 'Linux' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
+        if: runner.os == 'Linux'
         env:
           FLATPAK_ID: top.hook.TauriHook
           GNOME_RUNTIME: '50'
@@ -215,7 +212,7 @@ jobs:
       - name: Build Windows installers
         if: runner.os == 'Windows'
         env:
-          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -229,7 +226,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '' }}
         run: |
           $nsis = @(Get-ChildItem -Path "src-tauri/target/$env:RUST_TARGET/release/bundle/nsis" -Filter '*-setup.exe' -File)
           $msi = @(Get-ChildItem -Path "src-tauri/target/$env:RUST_TARGET/release/bundle/msi" -Filter '*.msi' -File)
@@ -322,11 +319,13 @@ jobs:
 
   release:
     name: Stage GitHub Release draft
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
     needs: native
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
     steps:
       - uses: actions/download-artifact@v7
         with:
@@ -338,7 +337,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${RELEASE_TAG#v}"
           VERSION="${VERSION%%+*}"
           echo "Release version: $VERSION"
           mv QT-Hook-Linux.deb "QT-Hook_${VERSION}_amd64.deb"
@@ -355,7 +354,7 @@ jobs:
         working-directory: release-assets
         shell: bash
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
           python3 - <<'PY'
@@ -397,7 +396,7 @@ jobs:
             - Windows x64: choose the MSI or EXE installer. The unsigned installers may trigger SmartScreen. Install yt-dlp and FFmpeg separately if they are unavailable on your system.
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${RELEASE_TAG#v}"
           VERSION="${VERSION%%+*}"
           packages=(
             "QT-Hook_${VERSION}_arm64.dmg"
@@ -419,7 +418,7 @@ jobs:
           done
           sha256sum "${packages[@]}" > SHA256SUMS
 
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
             if [[ "$draft" != true ]]; then
               echo "Release $tag is already published." >&2
