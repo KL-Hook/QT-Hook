@@ -19,7 +19,7 @@ export type PreviewFormat = {
 };
 
 export type TaskEvent =
-  | { id: string; status: "running"; percent: number }
+  | { id: string; status: "running"; percent: number; speed?: number | null }
   | { id: string; status: "completed"; path: string; outputAvailable: boolean; height?: number | null }
   | { id: string; status: "cancelled" }
   | { id: string; status: "failed"; error: string };
@@ -35,6 +35,7 @@ export type DownloadTask = {
   status?: QueueStatus;
   error?: string;
   progress?: number;
+  speed?: number;
   outputPath?: string;
   title?: string;
   thumbnail?: string;
@@ -77,6 +78,22 @@ export function taskStatus(task: DownloadTask): QueueStatus {
 export function isRunnable(task: DownloadTask): boolean {
   const status = taskStatus(task);
   return !task.needsLink && !task.submitted && (status === "waiting" || status === "failed" || status === "cancelled");
+}
+
+export function downloadRequests(queue: DownloadTask[], targetId?: string) {
+  return queue
+    .filter((task) => isRunnable(task) && (targetId === undefined || task.id === targetId))
+    .map(({ id, url, quality, heights, formats, selectedHeight, selectedFormatId, format }) => {
+      const exactFormat = formats?.find((item) => item.id === selectedFormatId);
+      const exactHeight = exactFormat?.height
+        ?? (selectedHeight !== undefined && heights?.includes(selectedHeight) ? selectedHeight : undefined);
+      return {
+        id, url, format,
+        quality: exactHeight !== undefined ? `${exactHeight}p` : quality,
+        exactHeight: exactHeight !== undefined,
+        formatId: exactFormat?.id,
+      };
+    });
 }
 
 export function nextPreviewTasks(queue: DownloadTask[], limit: number) {

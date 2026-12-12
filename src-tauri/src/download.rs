@@ -379,9 +379,13 @@ fn read_video_preview(
             "--socket-timeout",
             "12",
             "--retries",
-            "0",
+            "2",
             "--extractor-retries",
-            "0",
+            "2",
+            "--retry-sleep",
+            "http:exp=1:4",
+            "--retry-sleep",
+            "extractor:exp=1:4",
             "--print",
             "%(.{title,thumbnail,duration})j",
             "--print",
@@ -417,7 +421,7 @@ fn read_video_preview(
                     },
                 );
             }
-            Ok(None) if start.elapsed() < Duration::from_secs(35) => {
+            Ok(None) if start.elapsed() < Duration::from_secs(60) => {
                 std::thread::sleep(Duration::from_millis(50));
             }
             _ => {
@@ -1454,9 +1458,13 @@ fn read_playlist(
         "--socket-timeout",
         "12",
         "--retries",
-        "0",
+        "2",
         "--extractor-retries",
-        "0",
+        "2",
+        "--retry-sleep",
+        "http:exp=1:4",
+        "--retry-sleep",
+        "extractor:exp=1:4",
         "--playlist-start",
         &start.to_string(),
         "--playlist-end",
@@ -2085,12 +2093,21 @@ fn build_command(
         "--max-downloads",
         "1",
         "--no-overwrites",
+        "--continue",
         "--socket-timeout",
         "20",
         "--retries",
-        "3",
+        "10",
         "--fragment-retries",
+        "10",
+        "--extractor-retries",
         "3",
+        "--retry-sleep",
+        "http:exp=1:30",
+        "--retry-sleep",
+        "fragment:exp=1:20",
+        "--retry-sleep",
+        "extractor:exp=1:10",
         "--no-simulate",
         "--newline",
         "--progress",
@@ -2099,7 +2116,7 @@ fn build_command(
         "--color",
         "never",
         "--progress-template",
-        "download:QT_PROGRESS:%(progress._percent_str)s",
+        "download:QT_PROGRESS:%(progress._percent_str)s|%(progress.speed)j",
         "--print",
         "after_move:QT_FILE:%(filepath)j",
         "--print",
@@ -2181,6 +2198,7 @@ pub(crate) enum TaskEvent {
     Running {
         id: String,
         percent: u8,
+        speed: Option<f64>,
     },
     Completed {
         id: String,
@@ -2195,14 +2213,16 @@ pub(crate) enum TaskEvent {
     },
 }
 
-fn progress_percent(line: &str) -> Option<u8> {
-    let number: f32 = line
-        .strip_prefix(PROGRESS_PREFIX)?
-        .trim()
-        .strip_suffix('%')?
-        .parse()
-        .ok()?;
-    (0.0..=100.0).contains(&number).then_some(number as u8)
+fn progress_update(line: &str) -> Option<(u8, Option<f64>)> {
+    let update = line.strip_prefix(PROGRESS_PREFIX)?;
+    let (percent, speed) = update.split_once('|').unwrap_or((update, ""));
+    let number: f32 = percent.trim().strip_suffix('%')?.parse().ok()?;
+    let percent = (0.0..=100.0).contains(&number).then_some(number as u8)?;
+    let speed = serde_json::from_str::<Option<f64>>(speed.trim())
+        .ok()
+        .flatten()
+        .filter(|speed| speed.is_finite() && *speed >= 0.0);
+    Some((percent, speed))
 }
 
 /// The number of tracks yt-dlp will download, taken from its "Downloading 1 format(s): 137+140" line.
@@ -2285,6 +2305,71 @@ fn classify_failure(stderr: &str) -> &'static str {
     } else if stderr.contains("ffmpeg not found") || stderr.contains("ffmpeg and ffprobe not found")
     {
         "ffmpeg_required"
+    } else if stderr.contains("not available in your country")
+        || stderr.contains("not available in your region")
+        || stderr.contains("geo-restricted")
+        || stderr.contains("georestricted")
+    {
+        "download_geo_restricted"
+    } else if stderr.contains("private video")
+        || stderr.contains("video is private")
+        || stderr.contains("members-only")
+        || stderr.contains("members only")
+        || stderr.contains("video unavailable")
+        || stderr.contains("has been removed")
+    {
+        "download_unavailable"
+    } else if stderr.contains("sign in")
+        || stderr.contains("log in")
+        || stderr.contains("login")
+        || stderr.contains("authentication")
+        || stderr.contains("http error 401")
+        || stderr.contains("unauthorized")
+        || stderr.contains("registered users")
+        || stderr.contains("cookies")
+        || stderr.contains("confirm your age")
+        || stderr.contains("confirm you’re not a bot")
+        || stderr.contains("confirm you're not a bot")
+    {
+        "download_auth_required"
+    } else if stderr.contains("http error 429")
+        || stderr.contains("too many requests")
+        || stderr.contains("rate-limit")
+        || stderr.contains("rate limit")
+    {
+        "download_rate_limited"
+    } else if stderr.contains("unsupported url")
+        || stderr.contains("no suitable infoextractor")
+        || stderr.contains("no suitable extractor")
+    {
+        "download_unsupported"
+    } else if stderr.contains("no space left on device")
+        || stderr.contains("disk quota exceeded")
+        || stderr.contains("permission denied")
+        || stderr.contains("read-only file system")
+        || stderr.contains("unable to open for writing")
+    {
+        "download_write_failed"
+    } else if stderr.contains("timed out")
+        || stderr.contains("timeout")
+        || stderr.contains("temporary failure")
+        || stderr.contains("name or service not known")
+        || stderr.contains("nodename nor servname")
+        || stderr.contains("getaddrinfo")
+        || stderr.contains("network is unreachable")
+        || stderr.contains("connection reset")
+        || stderr.contains("connection aborted")
+        || stderr.contains("connection refused")
+        || stderr.contains("remote end closed")
+        || stderr.contains("ssl")
+        || stderr.contains("tls")
+        || stderr.contains("incomplete read")
+        || stderr.contains("http error 5")
+        || stderr.contains("bad gateway")
+        || stderr.contains("service unavailable")
+        || stderr.contains("gateway timeout")
+    {
+        "download_network_failed"
     } else {
         "download_failed"
     }
@@ -2296,7 +2381,7 @@ fn run_process(
     format: &str,
     task_id: &str,
     control: &Mutex<TaskControl>,
-    progress: impl FnMut(u8),
+    progress: impl FnMut(u8, Option<f64>),
 ) -> Result<(PathBuf, Option<u32>), &'static str> {
     run_process_with_timeout(
         cmd,
@@ -2315,7 +2400,7 @@ fn run_process_with_timeout(
     format: &str,
     task_id: &str,
     control: &Mutex<TaskControl>,
-    mut progress: impl FnMut(u8),
+    mut progress: impl FnMut(u8, Option<f64>),
     idle_timeout: Duration,
 ) -> Result<(PathBuf, Option<u32>), &'static str> {
     // Read a regular file with an independent cursor: neither silence nor an inherited
@@ -2416,11 +2501,11 @@ fn run_process_with_timeout(
                     current_track += 1;
                     total_tracks = total_tracks.max(current_track);
                 }
-            } else if let Some(percent) = progress_percent(text) {
+            } else if let Some((percent, speed)) = progress_update(text) {
                 let percent = overall_percent(current_track, total_tracks, percent);
-                if percent > previous {
+                if percent >= previous && (percent > previous || speed.is_some()) {
                     previous = percent;
-                    progress(percent);
+                    progress(percent, speed);
                 }
             } else if let Some(path) = confirmed_output(text, destination, format) {
                 output = Some(path);
@@ -2521,6 +2606,7 @@ pub(crate) async fn run_download_queue(
                 send(TaskEvent::Running {
                     id: id.clone(),
                     percent: 0,
+                    speed: None,
                 });
                 validate(&request).and_then(|options| {
                     let (cmd, _cookies) = build_command(
@@ -2538,10 +2624,11 @@ pub(crate) async fn run_download_queue(
                         &options.format,
                         &id,
                         control,
-                        |percent| {
+                        |percent, speed| {
                             send(TaskEvent::Running {
                                 id: id.clone(),
                                 percent,
+                                speed,
                             })
                         },
                     );
@@ -2600,10 +2687,45 @@ mod tests {
 
     #[test]
     fn progress_is_bounded_and_requires_a_machine_readable_marker() {
-        assert_eq!(progress_percent("QT_PROGRESS: 42.7%"), Some(42));
-        assert_eq!(progress_percent("QT_PROGRESS:101%"), None);
-        assert_eq!(progress_percent("QT_PROGRESS:NaN%"), None);
-        assert_eq!(progress_percent("[download] 42.7%"), None);
+        assert_eq!(progress_update("QT_PROGRESS: 42.7%"), Some((42, None)));
+        assert_eq!(
+            progress_update("QT_PROGRESS: 42.7%|1048576.0"),
+            Some((42, Some(1_048_576.0)))
+        );
+        assert_eq!(progress_update("QT_PROGRESS:42%|null"), Some((42, None)));
+        assert_eq!(progress_update("QT_PROGRESS:42%|-1"), Some((42, None)));
+        assert_eq!(progress_update("QT_PROGRESS:101%"), None);
+        assert_eq!(progress_update("QT_PROGRESS:NaN%"), None);
+        assert_eq!(progress_update("[download] 42.7%"), None);
+    }
+
+    #[test]
+    fn failures_are_classified_for_actionable_retries() {
+        for (stderr, code) in [
+            (
+                "ERROR: Sign in to confirm you're not a bot",
+                "download_auth_required",
+            ),
+            ("ERROR: This video is private", "download_unavailable"),
+            (
+                "ERROR: This video is not available in your country",
+                "download_geo_restricted",
+            ),
+            (
+                "ERROR: HTTP Error 429: Too Many Requests",
+                "download_rate_limited",
+            ),
+            ("ERROR: Unsupported URL", "download_unsupported"),
+            ("ERROR: No space left on device", "download_write_failed"),
+            ("ERROR: Connection reset by peer", "download_network_failed"),
+            (
+                "ERROR: The read operation timed out",
+                "download_network_failed",
+            ),
+            ("ERROR: Unknown extractor failure", "download_failed"),
+        ] {
+            assert_eq!(classify_failure(stderr), code, "{stderr}");
+        }
     }
 
     #[test]
@@ -2869,6 +2991,29 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert!(args.windows(2).any(|pair| pair == ["--limit-rate", "5M"]));
+        assert!(args.iter().any(|arg| arg == "--continue"));
+        assert!(args.windows(2).any(|pair| pair == ["--retries", "10"]));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--fragment-retries", "10"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--extractor-retries", "3"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--retry-sleep", "http:exp=1:30"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--retry-sleep", "fragment:exp=1:20"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--retry-sleep", "extractor:exp=1:10"])
+        );
+        assert!(args.iter().any(|arg| arg.contains("%(progress.speed)j")));
         assert!(
             args.windows(2)
                 .any(|pair| pair == ["--sub-langs", "zh.*,en.*"])
@@ -2936,7 +3081,7 @@ printf '%s\n' '[{"format_id":"30064","height":720,"vcodec":"h264","acodec":"none
             let worker = scope.spawn(|| {
                 let mut command = Command::new("/bin/sh");
                 command.args(["-c", "echo QT_PROGRESS:1%; sleep 5 & wait"]);
-                run_process(command, dir.path(), "mp4", "first", &control, |_| {
+                run_process(command, dir.path(), "mp4", "first", &control, |_, _| {
                     let _ = ready.send(());
                 })
             });
@@ -2972,7 +3117,7 @@ printf '%s\n' '[{"format_id":"30064","height":720,"vcodec":"h264","acodec":"none
                 "mp4",
                 "stalled",
                 &control,
-                |_| {},
+                |_, _| {},
                 Duration::from_millis(100)
             ),
             Err("download_stalled")
@@ -2987,7 +3132,7 @@ printf '%s\n' '[{"format_id":"30064","height":720,"vcodec":"h264","acodec":"none
         next.args(["-c", "printf '%s' \"$1\"", "fixture"])
             .arg(marker);
         assert_eq!(
-            run_process(next, &destination, "mp4", "next", &control, |_| {}),
+            run_process(next, &destination, "mp4", "next", &control, |_, _| {}),
             Ok((path, None))
         );
     }
@@ -3001,7 +3146,7 @@ printf '%s\n' '[{"format_id":"30064","height":720,"vcodec":"h264","acodec":"none
         let start = Instant::now();
         let control = Mutex::new(TaskControl::default());
         assert_eq!(
-            run_process(command, dir.path(), "mp4", "fixture", &control, |_| {}),
+            run_process(command, dir.path(), "mp4", "fixture", &control, |_, _| {}),
             Err("download_failed")
         );
         assert!(start.elapsed() < Duration::from_secs(2));
@@ -3029,7 +3174,7 @@ printf '%s\n' '[{"format_id":"30064","height":720,"vcodec":"h264","acodec":"none
         let file = destination.join("finished media.mp4");
         let marker = format!("QT_FILE:{}", serde_json::to_string(&file).unwrap());
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", "printf '%s\\n' 'QT_PROGRESS:40%' 'QT_PROGRESS:20%' 'QT_PROGRESS:100%'; touch \"$1\"; printf '%s\\n' \"$2\" 'QT_HEIGHT:360'; exit 101", "fixture"])
+        command.args(["-c", "printf '%s\\n' 'QT_PROGRESS:40%|1048576' 'QT_PROGRESS:20%|512' 'QT_PROGRESS:100%|2097152'; touch \"$1\"; printf '%s\\n' \"$2\" 'QT_HEIGHT:360'; exit 101", "fixture"])
             .arg(&file).arg(&marker);
         let mut progress = Vec::new();
         let control = Mutex::new(TaskControl {
@@ -3037,12 +3182,17 @@ printf '%s\n' '[{"format_id":"30064","height":720,"vcodec":"h264","acodec":"none
             ..Default::default()
         });
         assert_eq!(
-            run_process(command, &destination, "mp4", "fixture", &control, |value| {
-                progress.push(value)
-            }),
+            run_process(
+                command,
+                &destination,
+                "mp4",
+                "fixture",
+                &control,
+                |percent, speed| { progress.push((percent, speed)) }
+            ),
             Ok((file.clone(), Some(360)))
         );
-        assert_eq!(progress, [40, 99]);
+        assert_eq!(progress, [(40, Some(1_048_576.0)), (99, Some(2_097_152.0))]);
         assert!(!control.lock().unwrap().cancel("fixture"));
 
         let mut command = Command::new("/bin/sh");
@@ -3056,7 +3206,7 @@ printf '%s\n' '[{"format_id":"30064","height":720,"vcodec":"h264","acodec":"none
                 "mp4",
                 "fixture",
                 &Mutex::default(),
-                |_| {}
+                |_, _| {}
             ),
             Ok((file, None))
         );
@@ -3073,7 +3223,7 @@ printf '%s\n' '[{"format_id":"30064","height":720,"vcodec":"h264","acodec":"none
                 "mp4",
                 "fixture",
                 &Mutex::default(),
-                |_| {}
+                |_, _| {}
             ),
             Err("format_unavailable")
         );
@@ -3087,7 +3237,7 @@ printf '%s\n' '[{"format_id":"30064","height":720,"vcodec":"h264","acodec":"none
                 "mp4",
                 "fixture",
                 &Mutex::default(),
-                |_| {}
+                |_, _| {}
             ),
             Err("download_failed")
         );

@@ -4,6 +4,7 @@ import {
   canChangeResolution,
   canRemoveTask,
   createTask,
+  downloadRequests,
   isRunnable,
   parseDownloadUrl,
   summarizeQueue,
@@ -55,6 +56,24 @@ test("isRunnable accepts only unsubmitted waiting, failed and cancelled tasks", 
   expect(isRunnable(task({ status: "running" }))).toBe(false);
   expect(isRunnable(task({ status: "completed" }))).toBe(false);
   expect(isRunnable(task({ submitted: true }))).toBe(false);
+});
+
+test("downloadRequests retries only the selected task and preserves its exact format", () => {
+  const queue = [
+    task({ id: "waiting", quality: "1080p" }),
+    task({
+      id: "failed", quality: "720p", status: "failed", heights: [720, 1080],
+      formats: [{ id: "30080", height: 1080, label: "1080P", ext: "mp4" }],
+      selectedHeight: 1080, selectedFormatId: "30080",
+    }),
+    task({ id: "other", status: "failed" }),
+  ];
+  expect(downloadRequests(queue).map(({ id }) => id)).toEqual(["waiting", "failed", "other"]);
+  expect(downloadRequests(queue, "failed")).toEqual([{
+    id: "failed", url: "https://example.com/v", format: "mp4",
+    quality: "1080p", exactHeight: true, formatId: "30080",
+  }]);
+  expect(downloadRequests(queue, "missing")).toEqual([]);
 });
 
 test("canRemoveTask blocks submitted and running tasks", () => {

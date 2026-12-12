@@ -1,9 +1,9 @@
 import { memo, useState } from "react";
-import { Ban, FolderOpen, Trash2, X } from "lucide-react";
+import { Ban, FolderOpen, RotateCw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { getDownloadMessages } from "@/lib/i18n";
-import { completedResolution, effectiveQuality } from "./media";
+import { completedResolution, effectiveQuality, formatDownloadSpeed } from "./media";
 import type { DownloadLabels } from "./messages";
 import { canChangeResolution, canOpenTaskFolder, canRemoveTask, parseDownloadUrl, taskStatus, type DownloadTask } from "./queue";
 import { TaskThumbnail } from "./TaskThumbnail";
@@ -28,6 +28,7 @@ type TaskCardProps = {
   onSelect: (id: string, checked: boolean) => void;
   onResolution: (id: string, height: number | undefined, formatId?: string) => void;
   onRetryPreview: (id: string) => void;
+  onRetry: (id: string) => void;
   onAuth: () => void;
   onOpenFolder: (task: DownloadTask) => void;
   onReplaceLink?: (id: string, url: URL) => boolean;
@@ -37,13 +38,14 @@ type TaskCardProps = {
 
 export const TaskCard = memo(function TaskCard({
   task, t, labels, native, selecting, selected, cancelling, actionError,
-  onSelect, onResolution, onRetryPreview, onAuth, onOpenFolder, onReplaceLink, onCancel, onRemove,
+  onSelect, onResolution, onRetryPreview, onRetry, onAuth, onOpenFolder, onReplaceLink, onCancel, onRemove,
 }: TaskCardProps) {
   const [linkError, setLinkError] = useState(false);
   const status = taskStatus(task);
   const removable = canRemoveTask(task);
   const title = task.title ?? (task.url || task.host || labels.relink.label);
   const progress = task.progress ?? 0;
+  const downloadSpeed = formatDownloadSpeed(task.speed);
   const formatOptions = task.formats?.filter((format) => task.format.toLowerCase() === "mkv"
     || !format.ext || format.ext === task.format.toLowerCase());
   const options = formatOptions?.length ? formatOptions : undefined;
@@ -109,6 +111,10 @@ export const TaskCard = memo(function TaskCard({
           {actionError && <p role="alert" className="mt-1.5 text-xs text-destructive">{actionError}</p>}
         </div>
         <div className="flex shrink-0 flex-col items-center gap-1 @md:flex-row">
+          {native && status === "failed" && !task.submitted && (
+            <Button type="button" variant="ghost" size="icon-sm" title={labels.retryDownload} aria-label={labels.retryDownload}
+              onClick={() => onRetry(task.id)}><RotateCw aria-hidden="true" /></Button>
+          )}
           {native && canOpenTaskFolder(task) && (
             <Button type="button" variant="ghost" size="icon-sm" title={labels.folder} aria-label={labels.folder} onClick={() => onOpenFolder(task)}>
               <FolderOpen aria-hidden="true" />
@@ -147,6 +153,7 @@ export const TaskCard = memo(function TaskCard({
             <div className="h-full rounded-full bg-sky-400 motion-safe:transition-[width]" style={{ width: `${progress}%` }} />
           </div>
           <span className="text-xs tabular-nums text-muted-foreground" aria-hidden="true">{progress}%</span>
+          {downloadSpeed && <span className="w-20 text-right text-xs tabular-nums text-muted-foreground" title={labels.downloadSpeed}>{downloadSpeed}</span>}
         </div>
       )}
     </li>

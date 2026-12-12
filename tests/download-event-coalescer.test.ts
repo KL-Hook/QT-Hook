@@ -29,13 +29,13 @@ function harness() {
 describe("progress coalescer", () => {
   test("buffers running events and applies only the latest percent on flush", () => {
     const { calls, tick, coalescer } = harness();
-    coalescer.enqueue({ id: "a", status: "running", percent: 10 });
-    coalescer.enqueue({ id: "a", status: "running", percent: 25 });
+    coalescer.enqueue({ id: "a", status: "running", percent: 10, speed: 512 });
+    coalescer.enqueue({ id: "a", status: "running", percent: 25, speed: 1024 });
     coalescer.enqueue({ id: "b", status: "running", percent: 5 });
     expect(calls).toEqual([]);
     tick();
     expect(calls).toEqual([
-      { id: "a", status: "running", percent: 25 },
+      { id: "a", status: "running", percent: 25, speed: 1024 },
       { id: "b", status: "running", percent: 5 },
     ]);
   });

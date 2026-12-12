@@ -22,7 +22,7 @@ export function createProgressCoalescer(
   apply: DownloadEventSink,
   scheduler: Scheduler = defaultScheduler,
 ) {
-  const latest = new Map<string, number>();
+  const latest = new Map<string, Extract<TaskEvent, { status: "running" }>>();
   let cancel: (() => void) | null = null;
   let disposed = false;
 
@@ -35,8 +35,8 @@ export function createProgressCoalescer(
       latest.clear();
       return;
     }
-    for (const [id, percent] of latest) {
-      apply({ id, status: "running", percent });
+    for (const event of latest.values()) {
+      apply(event);
     }
     latest.clear();
   }
@@ -47,7 +47,7 @@ export function createProgressCoalescer(
       return;
     }
     if (event.status === "running") {
-      latest.set(event.id, event.percent);
+      latest.set(event.id, event);
       if (cancel === null) {
         cancel = scheduler(flush);
       }

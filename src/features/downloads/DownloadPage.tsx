@@ -19,7 +19,7 @@ type DownloadPageProps = {
   queue: DownloadTask[];
   setQueue: Dispatch<SetStateAction<DownloadTask[]>>;
   downloading: boolean;
-  onStartDownloads: () => Promise<void>;
+  onStartDownloads: (targetId?: string) => Promise<void>;
   onPauseDownloads: () => Promise<void>;
   pausing: boolean;
   speedLimitMb: number | null;
@@ -62,6 +62,7 @@ export function DownloadPage({ language, active, queue, setQueue, downloading, o
                   : downloads.folderError === task.id ? labels.folderError : undefined}
                 onSelect={downloads.selectTask} onResolution={downloads.changeResolution} onRetryPreview={downloads.retryPreview}
                 onAuth={openAuth} onOpenFolder={downloads.openFolder} onReplaceLink={task.needsLink ? downloads.replaceLink : undefined}
+                onRetry={(id) => { downloads.prepareForStart(); void onStartDownloads(id); }}
                 onCancel={downloads.cancelTask} onRemove={downloads.removeTask} />
             ))}
           </DownloadQueue>

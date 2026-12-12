@@ -33,3 +33,17 @@ export function effectiveQuality(requested: string | undefined, heights: number[
 export function completedResolution(outputHeight?: number): string | undefined {
   return outputHeight ? `${outputHeight}p` : undefined;
 }
+
+export function formatDownloadSpeed(bytesPerSecond?: number | null): string | undefined {
+  if (bytesPerSecond === undefined || bytesPerSecond === null
+    || !Number.isFinite(bytesPerSecond) || bytesPerSecond < 0) return undefined;
+  const units = ["B/s", "KB/s", "MB/s", "GB/s"] as const;
+  let value = bytesPerSecond;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const formatted = unit === 0 || value >= 100 ? String(Math.round(value)) : value.toFixed(1).replace(/\.0$/, "");
+  return `${formatted} ${units[unit]}`;
+}

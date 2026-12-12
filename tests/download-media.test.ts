@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { completedResolution, effectiveQuality, youtubeCovers, youtubeVideoId } from "../src/features/downloads/media";
+import { completedResolution, effectiveQuality, formatDownloadSpeed, youtubeCovers, youtubeVideoId } from "../src/features/downloads/media";
 
 test("the preview respects the resolution limit", () => {
   expect(effectiveQuality("720p", [1080, 360, 480])).toBe("480p");
@@ -42,4 +42,15 @@ test("youtubeCovers builds fallback thumbnail URLs in order", () => {
 test("completedResolution labels a known output height", () => {
   expect(completedResolution(720)).toBe("720p");
   expect(completedResolution(undefined)).toBeUndefined();
+});
+
+test("formatDownloadSpeed uses readable binary units and rejects invalid samples", () => {
+  expect(formatDownloadSpeed(0)).toBe("0 B/s");
+  expect(formatDownloadSpeed(512)).toBe("512 B/s");
+  expect(formatDownloadSpeed(1536)).toBe("1.5 KB/s");
+  expect(formatDownloadSpeed(5 * 1024 * 1024)).toBe("5 MB/s");
+  expect(formatDownloadSpeed(2 * 1024 ** 3)).toBe("2 GB/s");
+  expect(formatDownloadSpeed(null)).toBeUndefined();
+  expect(formatDownloadSpeed(-1)).toBeUndefined();
+  expect(formatDownloadSpeed(Number.NaN)).toBeUndefined();
 });

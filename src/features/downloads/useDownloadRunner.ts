@@ -5,7 +5,7 @@ import type { Preferences } from "@/features/settings/model";
 import { notifyDownloadSummary } from "./notify";
 import {
   acceptDownloadEvents,
-  isRunnable,
+  downloadRequests,
   nextPreviewTasks,
   type DownloadTask,
   type PreviewFormat,
@@ -77,21 +77,9 @@ export function useDownloadRunner(
     }
   }, [previewKey, setQueue]);
 
-  async function startDownloads() {
+  async function startDownloads(targetId?: string) {
     if (!isTauri() || downloading) return;
-    const requests = queue
-      .filter(isRunnable)
-      .map(({ id, url, quality, heights, formats, selectedHeight, selectedFormatId, format }) => {
-        const exactFormat = formats?.find((item) => item.id === selectedFormatId);
-        const exactHeight = exactFormat?.height
-          ?? (selectedHeight !== undefined && heights?.includes(selectedHeight) ? selectedHeight : undefined);
-        return {
-          id, url, format,
-          quality: exactHeight !== undefined ? `${exactHeight}p` : quality,
-          exactHeight: exactHeight !== undefined,
-          formatId: exactFormat?.id,
-        };
-      });
+    const requests = downloadRequests(queue, targetId);
     if (!requests.length) return;
 
     const ids = new Set(requests.map(({ id }) => id));
@@ -103,6 +91,7 @@ export function useDownloadRunner(
         status: event.status,
         error: event.status === "failed" ? event.error : undefined,
         progress: event.status === "running" ? event.percent : undefined,
+        speed: event.status === "running" ? event.speed ?? undefined : undefined,
         outputPath: event.status === "completed" ? event.path : undefined,
         outputAvailable: event.status === "completed" && event.outputAvailable === true ? true : undefined,
         outputHeight: event.status === "completed" ? event.height ?? undefined : undefined,

@@ -10,6 +10,8 @@ const errors = new Set([
   "download_failed", "download_stalled", "download_auth_browser_required", "download_auth_browser_unavailable",
   "download_auth_invalid_profile", "download_auth_file_required", "download_auth_invalid_file",
   "yt_dlp_unavailable", "ffmpeg_required", "ffmpeg_or_format_unavailable", "format_unavailable", "output_unavailable",
+  "download_auth_required", "download_unavailable", "download_geo_restricted", "download_rate_limited",
+  "download_unsupported", "download_write_failed", "download_network_failed",
 ]);
 
 function parseUrl(value: unknown) {
