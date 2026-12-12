@@ -1,11 +1,11 @@
 # QT-Hook 项目文档
 
-- 文档版本：1.0
+- 文档版本：1.1
 - 状态：已发布
 - 负责人：@KL-Hook
 - 创建日期：2026-12-11
-- 最近更新：2026-12-11
-- 适用应用版本：0.1.3
+- 最近更新：2026-12-12
+- 适用应用版本：0.1.5
 - 关联代码：仓库 `KL-Hook/QT-Hook`，根目录 `README.md`，`docs/` 文档中心
 
 > 本文件是面向**新接入开发者**的一站式项目文档，覆盖项目背景、技术栈、架构、功能模块、本地部署、配置、排障与版本记录。代码行为以仓库源码为准；各专题的深度文档见 `docs/` 下对应目录，本文在相关章节给出相对路径链接。
@@ -33,7 +33,7 @@
 
 - 仓库：`https://github.com/KL-Hook/QT-Hook`
 - 应用标识（bundle identifier）：`top.hook`
-- 当前版本：`0.1.3`
+- 源码版本：`0.1.5`；已发布安装包以 GitHub Releases 为准
 - 支持平台：Windows（x64）、Linux（x64）、macOS（Apple Silicon / Intel）
 
 ### 1.2 背景与目标
@@ -191,19 +191,19 @@ sequenceDiagram
     FE->>IPC: invoke run_download_queue(requests, Channel)
     BE->>YT: spawn 子进程下载
     YT-->>BE: stdout 进度
-    BE-->>IPC: Channel 推送 progress 事件（合并）
-    IPC-->>FE: 更新队列进度
+    BE-->>IPC: Channel 推送 running 进度事件
+    IPC-->>FE: 前端合并进度并更新队列
     BE->>FF: 合并 / 转码（按需）
     BE-->>IPC: Channel 推送 completed / failed
     FE->>FE: 标记完成、持久化队列、发送通知
 ```
 
-> 进度高频事件经 `eventCoalescer.ts` 合并（50ms 窗口），避免整队重渲染；B 站合集补全在 `run_bounded` 中以并发上限 4 抓取，避免触发平台限流。详见「核心功能模块说明」。
+> 前端收到 `running` 事件后，以 50ms 窗口合并高频进度；终态事件不等待该窗口。B 站合集补全由后端以最多 4 路并发抓取。
 
 ### 3.4 架构约束与取舍
 
 - **CSP 严格隔离**：`tauri.conf.json` 的 CSP 仅放行白名单图片域名（`i.ytimg.com`、`i*.hdslb.com`、`blob:`）与 `ipc:` 通信，`default-src 'none'`，前端不能随意外联。
-- **MSI 版本号限制**：MSI 要求数字版本号，故版本号采用纯数字形式（`0.1.3`）。
+- **MSI 版本号限制**：使用 `X.Y.Z` 或 `X.Y.Z-N`，其中 `N` 为 `0..65535` 的单段数字且无前导零。
 - **自动更新平台差异**：Windows（NSIS passive）与 Linux AppImage 支持应用内更新；deb / dmg 需手动安装（参见 0.1.3 迁移说明）。
 - **reqwest 默认特性关闭**：使用 `rustls`（纯 Rust TLS，避免 OpenSSL 依赖）与 `system-proxy`（跟随系统代理）。
 - **release profile**：`lto = true`、`strip = true`、`panic = "abort"`、`codegen-units = 1`，以体积与启动速度为先。
@@ -227,9 +227,13 @@ sequenceDiagram
 前端对应：`src/features/downloads/`（`DownloadPage`、`DownloadComposer`、`PlaylistDialog`、`useDownloadRunner`、`useDownloadComposer`、`queue.ts`、`storage.ts`、`eventCoalescer.ts`）。
 
 关键行为：
-- 队列持久化到本地（`storage.ts`），读写失败会在 UI 顶部提示；
-- 播放列表请求带版本号（`playlistRequestRef`），防止关闭弹窗或发起新请求后旧响应回写；
-- B 站解析失败区分「不适用」与「失败」，失败合集保留部分条目并在 UI 显示 warning。
+- 队列持久化到本地（`storage.ts`），读写失败会在 UI 顶部提示；新版记录损坏时，如果旧版记录仍存在，会尝试迁移，并继续对持久化字段做白名单过滤；
+- 暂停命令只发出停止请求。任务状态由当前下载批次的事件更新，旧暂停响应不会覆盖新批次状态；
+- 播放列表请求使用 `playlistRequestRef` 标记当前请求，关闭弹窗或重新解析后，过期响应不会覆盖当前列表；
+- 下载队列最多同时发出 3 个媒体预览请求。换链、重试或删除任务后，旧请求即使失效，也会占用槽位直到完成，且结果不会回写；
+- B 站解析失败区分「不适用」与「失败」，失败合集保留部分条目并在 UI 显示警告；
+- B 站 UP 主「合集与系列」首页请求重新抓取，后续分页可复用 120 秒内的内存快照（最多 8 份，单份最多 10,000 条，按 UP 主和认证配置隔离）；不影响普通投稿列表。
+- 新下载文件名包含请求质量、目标格式、媒体 ID 和实际格式 ID，减少不同画质或回退结果命中同名文件的情况。旧文件不会改名，升级前留下的断点文件不会被新模板自动复用。
 
 ### 4.2 下载认证（`download_auth.rs`）
 
@@ -378,7 +382,7 @@ CI（`.github/workflows/ci.yml`）在 Linux / Windows / macOS 三平台矩阵上
 | --- | --- | --- |
 | `productName` | `QT-Hook` | 产品名 |
 | `mainBinaryName` | `tauri-hook` | 可执行文件名 |
-| `version` | `0.1.3` | 应用版本（须与发布 Tag 一致） |
+| `version` | `0.1.4` | 源码版本（发布 Tag 须与版本和构建提交一致） |
 | `identifier` | `top.hook` | 反向域名标识，决定配置/数据目录名 |
 | `build.beforeDevCommand` | `bun run dev` | 开发前启动前端 |
 | `build.devUrl` | `http://localhost:1420` | 开发模式前端地址 |
@@ -524,22 +528,15 @@ A：确认依赖已安装（`bun install`）；测试位于 `tests/`，运行 `b
 版本号记录在 **4 个文件**中，手动逐改易漏（尤其 `Cargo.lock`，漏改会让 CI 的 `--locked` 构建失败）。用一键脚本同步：
 
 ```bash
-bun run version:bump 0.14.0            # 同步全部 4 处版本号
-bun run version:bump 0.14.0 --dry-run  # 只预览改动，不写文件
+bun run version:bump 0.1.5 --dry-run  # 只预览改动，不写文件
+bun run version:bump 0.1.5            # 同步全部 4 处版本号
 ```
 
-脚本 `scripts/bump-version.ts` 依次更新：`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`。它会校验版本号格式，且只改 `[package]` / 对应包块内的 `version`，不会误伤依赖版本。
+脚本检查四处原版本是否一致，不一致时停止；同版本重复执行不会写文件。为兼容 MSI，版本应为 `X.Y.Z`，可选单段数字后缀 `-N`（`0..65535`）。脚本只修改应用版本，不修改依赖版本。
 
-### 日常提交不触发 CI
+### CI 触发方式
 
-默认 push 到任意分支都会触发完整 CI（前端检查 + 三平台 native 构建）。若某次只想提交代码、不跑 CI，在 commit message 中加入 `[skip ci]` 即可（GitHub 原生支持，无需改配置）：
-
-```bash
-git commit -m "docs: 更新说明 [skip ci]"
-```
-
-支持的关键字：`[skip ci]`、`[ci skip]`、`[no ci]`、`[skip actions]`、`[actions skip]`。
-注意：**打 tag 发版的那次提交不要加**，否则发布流程也会被跳过。
+普通分支 push 和 Pull Request 不触发此工作流。需要验证时，可在 GitHub Actions 手动运行，留空 `release_tag` 执行不签名的纯 CI；发布走 `v*` 标签推送，或手动填写已有的 `release_tag`。手动发布和标签发布都要求标签指向同一构建提交，仅版本号相同不够。详见[部署与发布指南](deployment/README.md)。
 
 ### 发版流程（概要）
 

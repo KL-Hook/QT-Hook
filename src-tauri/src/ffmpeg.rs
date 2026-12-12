@@ -153,9 +153,6 @@ fn extract_archive(archive: &Path, staging: &Path) -> Result<(), String> {
             make_executable(&target)?;
         }
     }
-    if probe_version(staging).is_none() {
-        return Err("FFmpeg executable verification failed".into());
-    }
     Ok(())
 }
 
@@ -181,7 +178,6 @@ pub(crate) async fn install_ffmpeg(
     }
     let dir = dependencies::directory(&window)?;
     let mutation = dependencies::Mutation::start()?;
-    let _ = progress.send(InstallProgress::DownloadingUnknown);
     let client = reqwest::Client::builder()
         .user_agent("QT-Hook")
         .build()
@@ -195,38 +191,41 @@ pub(crate) async fn install_ffmpeg(
         &dir,
         ARCHIVE_SHA256,
         "FFmpeg download",
-        |percent| {
-            let event = percent.map_or(InstallProgress::DownloadingUnknown, |percent| {
-                InstallProgress::Downloading { percent }
-            });
+        dependencies::download_events(|event| {
             let _ = progress.send(event);
-        },
+        }),
     )
     .await?;
-    let _ = progress.send(InstallProgress::Verifying);
-    let destination = version_dir(&dir, ARCHIVE_SHA256);
-    if probe_version(&destination).is_none() {
-        if destination.exists() {
-            fs::remove_dir_all(&destination).map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _mutation = mutation;
+        let destination = version_dir(&dir, ARCHIVE_SHA256);
+        if probe_version(&destination).is_none() {
+            if destination.exists() {
+                fs::remove_dir_all(&destination).map_err(|e| e.to_string())?;
+            }
+            let temporary = tempfile::tempdir_in(&dir).map_err(|e| e.to_string())?;
+            let _ = progress.send(InstallProgress::Extracting);
+            extract_archive(&archive, temporary.path())?;
+            let _ = progress.send(InstallProgress::Verifying);
+            if probe_version(temporary.path()).is_none() {
+                return Err("FFmpeg executable verification failed".into());
+            }
+            let versions = dir.join("ffmpeg");
+            fs::create_dir_all(&versions).map_err(|e| e.to_string())?;
+            let installed = tempfile::tempdir_in(&versions).map_err(|e| e.to_string())?;
+            for name in [FFMPEG, FFPROBE] {
+                let target = installed.path().join(name);
+                fs::copy(temporary.path().join(name), &target).map_err(|e| e.to_string())?;
+                make_executable(&target)?;
+            }
+            fs::create_dir_all(destination.parent().unwrap()).map_err(|e| e.to_string())?;
+            crate::release::atomic_commit(installed.path(), &destination)?;
         }
-        let temporary = tempfile::tempdir_in(&dir).map_err(|e| e.to_string())?;
-        let _ = progress.send(InstallProgress::Extracting);
-        extract_archive(&archive, temporary.path())?;
-        let versions = dir.join("ffmpeg");
-        fs::create_dir_all(&versions).map_err(|e| e.to_string())?;
-        let installed = tempfile::tempdir_in(&versions).map_err(|e| e.to_string())?;
-        for name in [FFMPEG, FFPROBE] {
-            let target = installed.path().join(name);
-            fs::copy(temporary.path().join(name), &target).map_err(|e| e.to_string())?;
-            make_executable(&target)?;
-        }
-        fs::create_dir_all(destination.parent().unwrap()).map_err(|e| e.to_string())?;
-        crate::release::atomic_commit(installed.path(), &destination)?;
-    }
-    save_active(&dir, ARCHIVE_SHA256)?;
-    let _ = fs::remove_file(&archive);
-    drop(mutation);
-    Ok(dependencies::source_status(&dir, Dependency::Ffmpeg))
+        save_active(&dir, ARCHIVE_SHA256)?;
+        Ok(dependencies::source_status(&dir, Dependency::Ffmpeg))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 托管构建随应用固定发布：只要本地记录的摘要不是本版本内置的摘要，就需要更新。
@@ -294,6 +293,11 @@ mod tests {
             matches!(managed_status(dir), SystemBinary::Ready { path, version } if path == ffmpeg && version == "8.0")
         );
         assert_eq!(dependencies::download_ffmpeg(dir), Some(ffmpeg.clone()));
+        let current = dir.join("dependencies/yt-dlp");
+        assert_eq!(
+            dependencies::download_ffmpeg(&current),
+            Some(ffmpeg.clone())
+        );
 
         fs::remove_file(installed.join(FFPROBE)).unwrap();
         assert!(

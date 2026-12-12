@@ -3,14 +3,27 @@
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::{fs, io::Write, path::Path};
 
 const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
 const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
+
+fn download_progress(total: Option<u64>, mut notify: impl FnMut(Option<u8>)) -> impl FnMut(u64) {
+    let total = total.filter(|&length| length > 0);
+    if total.is_none() {
+        notify(None);
+    }
+    let mut last = None;
+    move |size| {
+        if let Some(length) = total {
+            let percent = (size.saturating_mul(100) / length).min(99) as u8;
+            if last != Some(percent) {
+                last = Some(percent);
+                notify(last);
+            }
+        }
+    }
+}
 
 pub(crate) async fn download_verified(
     client: &reqwest::Client,
@@ -19,19 +32,17 @@ pub(crate) async fn download_verified(
     expected: &str,
     stage: &str,
     mut progress: impl FnMut(Option<u8>),
-) -> Result<PathBuf, String> {
+) -> Result<tempfile::TempPath, String> {
     if !valid_digest(expected) {
         return Err("Invalid pinned SHA-256".into());
     }
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let mut response = request(client.get(url), stage).await?;
-    if response
-        .content_length()
-        .is_some_and(|size| size > MAX_ASSET_BYTES)
-    {
+    let total = response.content_length();
+    if total.is_some_and(|size| size > MAX_ASSET_BYTES) {
         return Err("Release asset is too large".into());
     }
-    let mut total = response.content_length();
+    let mut report = download_progress(total, &mut progress);
     let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
     let mut hash = Sha256::new();
     let mut size = 0u64;
@@ -44,19 +55,17 @@ pub(crate) async fn download_verified(
         if size > MAX_ASSET_BYTES {
             return Err("Release asset is too large".into());
         }
-        total = response.content_length().or(total);
         file.write_all(&chunk).map_err(|e| e.to_string())?;
         hash.update(&chunk);
-        progress(total.map(|total| ((size.saturating_mul(100) / total.max(1)).min(99)) as u8));
+        report(size);
     }
+    drop(report);
     progress(Some(100));
     let actual = hex_digest(hash);
     if actual != expected.to_ascii_lowercase() {
         return Err(format!("{stage}: SHA-256 mismatch"));
     }
-    file.into_temp_path()
-        .keep()
-        .map_err(|e| e.error.to_string())
+    Ok(file.into_temp_path())
 }
 
 pub(crate) fn atomic_commit(source: &Path, target: &Path) -> Result<(), String> {
@@ -241,14 +250,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn progress_is_indeterminate_when_server_omits_content_length() {
-        let total: Option<u64> = None;
-        let size = 1_000u64;
-        assert!(
-            total
-                .map(|length| ((size * 100 / length.max(1)).min(99)) as u8)
-                .is_none()
-        );
+    fn unknown_length_is_reported_once() {
+        for total in [None, Some(0)] {
+            let mut events = Vec::new();
+            [1, 20, 1000]
+                .into_iter()
+                .for_each(download_progress(total, |event| events.push(event)));
+            assert_eq!(events, [None]);
+        }
+    }
+
+    #[test]
+    fn chunk_progress_deduplicates_and_reserves_completion_for_eof() {
+        let mut events = Vec::new();
+        [1, 2, 10, 19, 990, 1000, 1001]
+            .into_iter()
+            .for_each(download_progress(Some(1000), |event| events.push(event)));
+        assert_eq!(events, [Some(0), Some(1), Some(99)]);
     }
 
     #[test]

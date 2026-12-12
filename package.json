@@ -1,13 +1,13 @@
 {
   "name": "tauri-hook",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "test": "bun test tests",
-    "typecheck": "tsc --noEmit && bun run --bun tsc -p scripts/tsconfig.json --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit && bun run --bun tsc -p scripts/tsconfig.json --noEmit",
     "lint": "bun run typecheck",
     "preview": "vite preview",
     "tauri": "tauri",

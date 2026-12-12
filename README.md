@@ -6,7 +6,7 @@
 [![CI](https://github.com/KL-Hook/QT-Hook/actions/workflows/ci.yml/badge.svg)](https://github.com/KL-Hook/QT-Hook/actions)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue)](#-安装步骤)
 
-**当前版本：`0.1.3`** · [下载](https://github.com/KL-Hook/QT-Hook/releases/latest) · [文档中心](docs/README.md) · [问题反馈](https://github.com/KL-Hook/QT-Hook/issues)
+**源码版本：`0.1.5`** · [下载](https://github.com/KL-Hook/QT-Hook/releases/latest) · [文档中心](docs/README.md) · [问题反馈](https://github.com/KL-Hook/QT-Hook/issues)
 
 ## ✨ 功能特性
 
@@ -164,7 +164,8 @@ cargo test --locked
 # 前端
 cd ..
 bun run typecheck
-bun test tests
+bun run test
+bun run build
 ```
 
 ## 📚 文档

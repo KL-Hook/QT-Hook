@@ -19,6 +19,19 @@ pub(crate) enum InstallProgress {
     Verifying,
 }
 
+pub(super) fn download_events(mut send: impl FnMut(InstallProgress)) -> impl FnMut(Option<u8>) {
+    move |percent| {
+        send(match percent {
+            Some(percent) => InstallProgress::Downloading { percent },
+            None => InstallProgress::DownloadingUnknown,
+        });
+        // EOF precedes SHA-256 finalization and comparison in download_verified.
+        if percent == Some(100) {
+            send(InstallProgress::Verifying);
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum BundledYtdlpStatus {
@@ -199,7 +212,6 @@ pub(crate) async fn install_ytdlp_stable(
     progress: IpcChannel<InstallProgress>,
 ) -> Result<YtdlpStatus, String> {
     let mutation = Mutation::start()?;
-    let _ = progress.send(InstallProgress::DownloadingUnknown);
     let dir = directory(&window)?;
     super::require_main(&window)?;
     let client = reqwest::Client::builder()
@@ -229,28 +241,32 @@ pub(crate) async fn install_ytdlp_stable(
         &dir,
         YTDLP_SHA256,
         "yt-dlp download",
-        |percent| {
-            let event = percent.map_or(InstallProgress::DownloadingUnknown, |percent| {
-                InstallProgress::Downloading { percent }
-            });
+        download_events(|event| {
             let _ = progress.send(event);
-        },
+        }),
     )
     .await?;
-    let _ = progress.send(InstallProgress::Verifying);
-    let target = dir.join(NAME);
-    crate::release::atomic_commit(&temporary, &target)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).map_err(disk_error)?;
-    }
-    if !matches!(probe(&target), BundledYtdlpStatus::Ready { .. }) {
-        return Err("yt-dlp stable executable verification failed".into());
-    }
-    save_channel(&dir, Channel::Stable)?;
-    drop(mutation);
-    Ok(status(&dir))
+    tauri::async_runtime::spawn_blocking(move || {
+        let _mutation = mutation;
+        let target = dir.join(NAME);
+        let staging = tempfile::tempdir_in(&dir).map_err(disk_error)?;
+        let candidate = staging.path().join(NAME);
+        fs::rename(&temporary, &candidate).map_err(disk_error)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&candidate, fs::Permissions::from_mode(0o755))
+                .map_err(disk_error)?;
+        }
+        if !matches!(probe(&candidate), BundledYtdlpStatus::Ready { .. }) {
+            return Err("yt-dlp stable executable verification failed".into());
+        }
+        crate::release::atomic_commit(&candidate, &target)?;
+        save_channel(&dir, Channel::Stable)?;
+        Ok(status(&dir))
+    })
+    .await
+    .map_err(disk_error)?
 }
 
 #[tauri::command]
@@ -281,6 +297,23 @@ pub(crate) async fn set_ytdlp_channel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verification_starts_at_download_eof() {
+        let mut events = Vec::new();
+        [None, Some(99), Some(100)]
+            .into_iter()
+            .for_each(download_events(|event| events.push(event)));
+        assert!(matches!(
+            events.as_slice(),
+            [
+                InstallProgress::DownloadingUnknown,
+                InstallProgress::Downloading { percent: 99 },
+                InstallProgress::Downloading { percent: 100 },
+                InstallProgress::Verifying
+            ]
+        ));
+    }
 
     #[test]
     fn channel_defaults_to_bundled_and_persists_changes() {

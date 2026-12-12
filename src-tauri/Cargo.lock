@@ -4493,7 +4493,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-hook"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "dirs 7.0.0",
  "gtk",

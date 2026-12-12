@@ -7,13 +7,13 @@ import {
   acceptDownloadEvents,
   downloadRequests,
   nextPreviewTasks,
+  previewKey,
+  PREVIEW_CONCURRENCY,
   type DownloadTask,
   type PreviewFormat,
   type TaskEvent,
 } from "./queue";
 import { createProgressCoalescer } from "./eventCoalescer";
-
-const PREVIEW_CONCURRENCY = 3;
 
 type Preview = { title?: string | null; thumbnail?: string | null; duration?: number | null; heights?: number[]; formats?: PreviewFormat[] };
 
@@ -51,8 +51,7 @@ export function useDownloadRunner(
   // Previews run a few at a time instead of one per queue pass; in-flight keys stop a batch
   // refresh from re-issuing requests for tasks that are still being resolved.
   const inFlight = useRef(new Set<string>());
-  const previewBatch = nextPreviewTasks(queue, PREVIEW_CONCURRENCY);
-  const previewKey = previewBatch.map((task) => `${task.id}:${task.url}:${task.previewRevision ?? 0}`).join("|");
+  const [previewEpoch, setPreviewEpoch] = useState(0);
   useEffect(() => {
     if (!isTauri()) return;
     function applyPreview(task: DownloadTask, preview?: Preview, error?: unknown) {
@@ -67,15 +66,19 @@ export function useDownloadRunner(
         previewNeedsAuth: error === "preview_youtube_auth_required",
       } : candidate));
     }
-    for (const task of previewBatch) {
-      const key = `${task.id}:${task.url}:${task.previewRevision ?? 0}`;
+    for (const task of nextPreviewTasks(queue, PREVIEW_CONCURRENCY, inFlight.current)) {
+      const key = previewKey(task);
       if (inFlight.current.has(key)) continue;
       inFlight.current.add(key);
       void invoke<Preview>("get_download_preview", { url: task.url })
         .then((preview) => applyPreview(task, preview), (error: unknown) => applyPreview(task, undefined, error))
-        .finally(() => { inFlight.current.delete(key); });
+        .finally(() => {
+          // 失效请求也占用槽位，直到实际结束；即使没有结果可写，也要触发补位。
+          inFlight.current.delete(key);
+          setPreviewEpoch((epoch) => epoch + 1);
+        });
     }
-  }, [previewKey, setQueue]);
+  }, [queue, previewEpoch, setQueue]);
 
   async function startDownloads(targetId?: string) {
     if (!isTauri() || downloading) return;
@@ -143,11 +146,8 @@ export function useDownloadRunner(
     if (!isTauri() || !downloading) return;
     setPausing(true);
     try {
-      const ids = await invoke<string[]>("pause_downloads");
-      const paused = new Set(ids);
-      setQueue((current) => current.map((task) => paused.has(task.id) && task.status !== "completed"
-        ? { ...task, status: "cancelled", progress: undefined, submitted: false }
-        : task));
+      // Only the batch event stream owns task state; the pause reply may arrive after a restart.
+      await invoke("pause_downloads");
     } catch {
       // 暂停失败时不阻断界面，状态仍由下载事件推进。
     } finally {

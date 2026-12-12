@@ -21,7 +21,7 @@ export type PreviewFormat = {
 export type TaskEvent =
   | { id: string; status: "running"; percent: number; speed?: number | null }
   | { id: string; status: "completed"; path: string; outputAvailable: boolean; height?: number | null }
-  | { id: string; status: "cancelled" }
+  | { id: string; status: "cancelled" | "waiting" }
   | { id: string; status: "failed"; error: string };
 
 export type DownloadTask = {
@@ -61,6 +61,15 @@ export function canChangeResolution(task: DownloadTask) {
     && (!task.status || task.status === "waiting" || task.status === "failed");
 }
 
+export function selectedQualityIds(visibleTasks: DownloadTask[], selected: ReadonlySet<string>) {
+  const ids: string[] = [];
+  if (!selected.size) return ids;
+  for (const task of visibleTasks) {
+    if (selected.has(task.id) && canChangeResolution(task)) ids.push(task.id);
+  }
+  return ids;
+}
+
 export function parseDownloadUrl(value: string): URL {
   const url = new URL(value.trim());
   if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) throw new Error();
@@ -96,10 +105,21 @@ export function downloadRequests(queue: DownloadTask[], targetId?: string) {
     });
 }
 
-export function nextPreviewTasks(queue: DownloadTask[], limit: number) {
-  return queue
-    .filter((task) => task.url && !task.needsLink && !task.previewResolved && task.status !== "completed")
-    .slice(0, limit);
+export const PREVIEW_CONCURRENCY = 3;
+
+export function previewKey(task: DownloadTask) {
+  return JSON.stringify([task.id, task.url, task.previewRevision ?? 0]);
+}
+
+export function nextPreviewTasks(queue: DownloadTask[], limit: number, inFlight: ReadonlySet<string> = new Set()) {
+  const available = Math.min(limit, PREVIEW_CONCURRENCY - inFlight.size);
+  const batch: DownloadTask[] = [];
+  for (const task of queue) {
+    if (batch.length >= available) break;
+    if (!task.url || task.needsLink || task.previewResolved || task.status === "completed") continue;
+    if (!inFlight.has(previewKey(task))) batch.push(task);
+  }
+  return batch;
 }
 
 export function canOpenTaskFolder(task: DownloadTask) {

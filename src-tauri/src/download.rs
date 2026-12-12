@@ -1,5 +1,7 @@
 //! Download orchestration patterned after Youwee: separate option validation,
 //! process execution, and task-scoped progress reporting.
+mod space_cache;
+
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::HashSet,
@@ -32,13 +34,14 @@ struct Downloads {
 struct TaskControl {
     exiting: bool,
     pending: HashSet<String>,
+    paused: bool,
     cancelled: HashSet<String>,
     child: Option<(String, Child)>,
 }
 
 impl TaskControl {
     fn is_cancelled(&self, id: &str) -> bool {
-        self.exiting || self.cancelled.contains(id)
+        self.exiting || self.paused || self.cancelled.contains(id)
     }
 
     fn cancel(&mut self, id: &str) -> bool {
@@ -52,11 +55,21 @@ impl TaskControl {
         true
     }
 
-    fn cancel_all(&mut self) -> Vec<String> {
-        let ids: Vec<String> = self.pending.iter().cloned().collect();
-        self.cancelled.extend(ids.iter().cloned());
+    fn finish_interruption(&mut self, id: &str) -> Option<TaskEvent> {
+        if !self.pending.remove(id) {
+            return None;
+        }
+        if self.cancelled.remove(id) || self.exiting {
+            return Some(TaskEvent::Cancelled { id: id.to_owned() });
+        }
+        self.paused
+            .then(|| TaskEvent::Waiting { id: id.to_owned() })
+    }
+
+    fn pause_all(&mut self) -> Vec<String> {
+        self.paused = true;
         self.stop();
-        ids
+        self.pending.difference(&self.cancelled).cloned().collect()
     }
 
     fn spawn(&mut self, id: &str, mut command: Command) -> Result<(), &'static str> {
@@ -187,7 +200,7 @@ pub(crate) async fn pause_downloads(window: WebviewWindow) -> Result<Vec<String>
         .clone();
     tauri::async_runtime::spawn_blocking(move || {
         batch.map_or(Ok(Vec::new()), |batch| {
-            Ok(batch.lock().map_err(|_| "download_failed")?.cancel_all())
+            Ok(batch.lock().map_err(|_| "download_failed")?.pause_all())
         })
     })
     .await
@@ -210,6 +223,7 @@ pub(crate) struct DownloadRequest {
 struct MediaOptions {
     url: tauri::Url,
     height: String,
+    output_template: String,
     video: bool,
     format: String,
     format_id: Option<String>,
@@ -272,17 +286,25 @@ fn media_url(value: &str) -> Result<tauri::Url, &'static str> {
 
 fn validate(request: &DownloadRequest) -> Result<MediaOptions, &'static str> {
     let url = media_url(&request.url)?;
-    let height = match request.quality.as_deref() {
+    let (height, selection) = match request.quality.as_deref() {
         None | Some("best") if request.exact_height => return Err("invalid_request"),
-        None | Some("best") => String::new(),
+        None => (String::new(), "audio".to_owned()),
+        Some("best") => (String::new(), "best".to_owned()),
         Some(quality) => {
             let height = quality
                 .strip_suffix('p')
                 .and_then(|value| value.parse::<u32>().ok())
                 .filter(|value| (1..=16384).contains(value))
                 .ok_or("invalid_request")?;
-            let operator = if request.exact_height { "=" } else { "<=" };
-            format!("[height{operator}{height}]")
+            let (operator, mode) = if request.exact_height {
+                ("=", "exact")
+            } else {
+                ("<=", "max")
+            };
+            (
+                format!("[height{operator}{height}]"),
+                format!("{mode}-{height}p"),
+            )
         }
     };
     let format = request.format.to_ascii_lowercase();
@@ -305,9 +327,15 @@ fn validate(request: &DownloadRequest) -> Result<MediaOptions, &'static str> {
     {
         return Err("invalid_request");
     }
+    // Keep both the requested and resolved format before the title: long titles are trimmed,
+    // and a fallback must not mask a later download of the requested stream.
+    let pick = format_id.map(|id| format!("-f{id}")).unwrap_or_default();
+    let output_template =
+        format!("[{selection}-{format}{pick}] [%(id)s] [%(format_id)s] %(title)s.%(ext)s");
     Ok(MediaOptions {
         url,
         height,
+        output_template,
         video,
         format,
         format_id: format_id.map(str::to_owned),
@@ -561,7 +589,7 @@ const PLAYLIST_MAX_LIMIT: usize = 200;
 // let the frontend reveal entries progressively instead of hiding episodes behind the probe limit.
 const COLLECTION_MAX_ENTRIES: usize = 1000;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PlaylistEntry {
     index: usize,
@@ -864,8 +892,8 @@ fn video_pages_preview(data: ViewData, url: &tauri::Url) -> Result<PlaylistPrevi
                 duration: page.duration,
             })
         })
-        .collect();
-    let mut preview = paginate_entries(title, entries, 1, COLLECTION_MAX_ENTRIES)?;
+        .collect::<Vec<_>>();
+    let mut preview = paginate_entries(title, &entries, 1, COLLECTION_MAX_ENTRIES)?;
     preview.focus_id = current_page.map(|page| format!("{bvid}?p={page}"));
     Ok(preview)
 }
@@ -1048,16 +1076,22 @@ fn space_archive_entry(archive: SpaceArchive, group: Option<&str>) -> Option<Pla
 
 fn paginate_entries(
     title: String,
-    mut entries: Vec<PlaylistEntry>,
+    entries: &[PlaylistEntry],
     start: usize,
     limit: usize,
 ) -> Result<PlaylistPreview, &'static str> {
-    for (index, entry) in entries.iter_mut().enumerate() {
-        entry.index = index + 1;
-    }
     let total = entries.len();
     let offset = start.max(1) - 1;
-    let page: Vec<_> = entries.into_iter().skip(offset).take(limit).collect();
+    let mut page = entries
+        .get(offset..)
+        .unwrap_or_default()
+        .iter()
+        .take(limit)
+        .cloned()
+        .collect::<Vec<_>>();
+    for (index, entry) in page.iter_mut().enumerate() {
+        entry.index = offset + index + 1;
+    }
     if page.is_empty() {
         return Err("playlist_empty");
     }
@@ -1277,7 +1311,16 @@ async fn read_space_lists(
     mid: u64,
     start: usize,
     limit: usize,
+    auth: &super::download_auth::DownloadAuthSettings,
 ) -> Result<PlaylistPreview, PlaylistError> {
+    let snapshot = space_cache::load(mid, auth, start, fetch_space_lists(client, mid)).await?;
+    Ok(snapshot.page(mid, start, limit)?)
+}
+
+async fn fetch_space_lists(
+    client: &reqwest::Client,
+    mid: u64,
+) -> Result<space_cache::Snapshot, PlaylistError> {
     let mut groups = Vec::new();
     for page in 1..=20 {
         let data: SpaceListsData = bilibili_api(
@@ -1343,9 +1386,7 @@ async fn read_space_lists(
         }
     }
     let (entries, warnings) = merge_space_groups(groups, season_results);
-    let mut preview = paginate_entries(format!("UP 主 {mid} 的合集与系列"), entries, start, limit)?;
-    preview.warnings = warnings;
-    Ok(preview)
+    Ok(space_cache::Snapshot { entries, warnings })
 }
 
 #[derive(Deserialize)]
@@ -1406,9 +1447,9 @@ fn bangumi_preview(
                 duration: episode.duration.map(|duration| duration / 1000.0),
             })
         })
-        .collect();
+        .collect::<Vec<_>>();
     // 剧集一次返回，保证第 200 集之后的当前集也能直接定位，不受首屏分页限制。
-    let mut preview = paginate_entries(title, entries, 1, COLLECTION_MAX_ENTRIES)?;
+    let mut preview = paginate_entries(title, &entries, 1, COLLECTION_MAX_ENTRIES)?;
     preview.focus_id = focus_id.map(|id| id.to_string());
     Ok(preview)
 }
@@ -1625,7 +1666,7 @@ pub(crate) async fn get_playlist_preview(
     if let Some(target) = space_target(&url) {
         let result = match target {
             SpaceTarget::Uploads(mid) => read_space_uploads(&client, mid, start, limit).await,
-            SpaceTarget::Lists(mid) => read_space_lists(&client, mid, start, limit).await,
+            SpaceTarget::Lists(mid) => read_space_lists(&client, mid, start, limit, &auth).await,
         };
         return result.map_err(|error| map_playlist_error("space", &label, error));
     }
@@ -2080,6 +2121,7 @@ fn build_command(
     let MediaOptions {
         url,
         height,
+        output_template,
         video,
         format,
         format_id,
@@ -2098,6 +2140,7 @@ fn build_command(
         "20",
         "--retries",
         "10",
+        "--abort-on-unavailable-fragments",
         "--fragment-retries",
         "10",
         "--extractor-retries",
@@ -2124,7 +2167,7 @@ fn build_command(
         "--trim-filenames",
         "160",
         "-o",
-        "%(title)s [%(id)s].%(ext)s",
+        output_template,
     ])
     .arg("-P")
     .arg(destination);
@@ -2192,6 +2235,9 @@ fn build_command(
 #[derive(Clone, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum TaskEvent {
+    Waiting {
+        id: String,
+    },
     Cancelled {
         id: String,
     },
@@ -2649,14 +2695,9 @@ pub(crate) async fn run_download_queue(
                 })
             };
             let mut state = control.lock().map_err(|_| "download_failed")?;
-            let cancelled = state.pending.remove(&id) && state.is_cancelled(&id);
-            state.cancelled.remove(&id);
+            let interruption = state.finish_interruption(&id);
             drop(state);
-            let event = match if cancelled {
-                Err("download_cancelled")
-            } else {
-                result
-            } {
+            let event = interruption.unwrap_or_else(|| match result {
                 Ok((path, height)) => {
                     let output_available =
                         super::download_desktop::record_completed_output(&window, &id, &path);
@@ -2669,7 +2710,7 @@ pub(crate) async fn run_download_queue(
                 }
                 Err("download_cancelled") => TaskEvent::Cancelled { id },
                 Err(error) => TaskEvent::Failed { id, error },
-            };
+            });
             // Progress is streamed; terminal states are returned once, after the batch.
             // Send terminal states as well so an early task updates before later tasks finish.
             send(event.clone());
@@ -2776,6 +2817,28 @@ mod tests {
     }
 
     #[test]
+    fn pause_returns_pending_tasks_to_waiting_but_preserves_single_cancel() {
+        let mut control = TaskControl {
+            pending: ["active".into(), "queued".into(), "single".into()].into(),
+            ..Default::default()
+        };
+        assert!(control.cancel("single"));
+        let mut ids = control.pause_all();
+        ids.sort();
+        assert_eq!(ids, ["active", "queued"]);
+        for id in ids {
+            assert!(control.is_cancelled(&id));
+            let event = control.finish_interruption(&id).unwrap();
+            assert_eq!(serde_json::to_value(event).unwrap()["status"], "waiting");
+        }
+        assert!(matches!(
+            control.finish_interruption("single"),
+            Some(TaskEvent::Cancelled { .. })
+        ));
+        assert!(control.finish_interruption("finished").is_none());
+    }
+
+    #[test]
     fn cancelling_finished_or_unknown_tasks_reports_noop() {
         let mut control = TaskControl::default();
         assert!(!control.cancel("finished"));
@@ -2835,6 +2898,12 @@ mod tests {
         )
         .unwrap();
         let args: Vec<_> = command.0.get_args().collect();
+        assert!(args.contains(&std::ffi::OsStr::new("--abort-on-unavailable-fragments")));
+        assert!(args.windows(2).any(|pair| pair
+            == [
+                "-o",
+                "[max-720p-mp4] [%(id)s] [%(format_id)s] %(title)s.%(ext)s"
+            ]));
         assert!(args.contains(&std::ffi::OsStr::new("b[height<=720][ext=mp4]")));
         assert_eq!(
             &args[args.len() - 2..],
@@ -2865,14 +2934,26 @@ mod tests {
                 .iter()
                 .any(|arg| arg == "30080+ba/30080/bv[height=720]+ba/b[height=720]")
         );
+        assert!(exact_args.windows(2).any(|pair| pair
+            == [
+                "-o",
+                "[exact-720p-mp4-f30080] [%(id)s] [%(format_id)s] %(title)s.%(ext)s"
+            ]));
         request.format_id = None;
         request.quality = Some("best".into());
         assert!(validate(&request).is_err());
         request.exact_height = false;
+        assert!(
+            validate(&request)
+                .unwrap()
+                .output_template
+                .starts_with("[best-mp4]")
+        );
         request.format = "MP3".into();
         assert!(validate(&request).is_err());
         request.quality = None;
         let audio = validate(&request).unwrap();
+        assert!(audio.output_template.starts_with("[audio-mp3]"));
         assert_eq!(
             build_command(
                 Path::new("yt-dlp"),

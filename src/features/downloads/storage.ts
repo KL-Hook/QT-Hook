@@ -154,15 +154,21 @@ export function loadQueue(storage?: Storage): QueueLoadResult {
       const data = JSON.parse(current) as { version?: unknown; tasks?: unknown } | null;
       if (data?.version === version && Array.isArray(data.tasks)) result.queue = restoreQueue(data);
       else result.readFailed = true;
-    } else if (legacy !== null) {
+    }
+  } catch {
+    result.readFailed = true;
+  }
+
+  if ((current === null || result.readFailed) && legacy !== null) {
+    try {
       const data: unknown = JSON.parse(legacy);
       if (Array.isArray(data)) {
         result.queue = restoreQueue(data);
         result.writeFailed = !saveQueue(result.queue, storage);
       } else result.readFailed = true;
+    } catch {
+      result.readFailed = true;
     }
-  } catch {
-    result.readFailed = true;
   }
 
   // Do not retain the old, potentially sensitive copy even if migration fails.

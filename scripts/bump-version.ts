@@ -2,14 +2,15 @@ import { resolve } from "node:path";
 
 // Bump the app version across every file that records it, keeping them in sync.
 // Usage: bun run version:bump <x.y.z> [--dry-run]
-const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(0|[1-9]\d*))?$/;
 
 const args = Bun.argv.slice(2);
 const dryRun = args.includes("--dry-run");
 const positional = args.filter((arg) => arg !== "--dry-run");
 const version = positional[0];
-if (!version || positional.length !== 1 || !SEMVER.test(version)) {
-  throw new Error("Usage: bun run version:bump <x.y.z> [--dry-run]");
+const parts = version?.match(VERSION);
+if (!parts || positional.length !== 1 || Number(parts[4] ?? 0) > 65535) {
+  throw new Error("Usage: bun run version:bump <x.y.z[-N]> [--dry-run] (MSI: N = 0..65535)");
 }
 
 interface Result {
@@ -23,8 +24,9 @@ function jsonVersion(content: string, next: string): Result {
   const data = JSON.parse(content) as { version?: unknown };
   if (typeof data.version !== "string") throw new Error('missing top-level "version"');
   const previous = data.version;
-  const updated = content.replace(`"version": "${previous}"`, `"version": "${next}"`);
-  if (updated === content) throw new Error("could not locate version literal verbatim");
+  if (previous === next) return { next: content, previous };
+  const updated = content.replace(/("version"\s*:\s*")[^"]*"/, (_, prefix: string) => `${prefix}${next}"`);
+  if (JSON.parse(updated).version !== next) throw new Error("could not locate top-level version");
   return { next: updated, previous };
 }
 
@@ -63,14 +65,21 @@ const edits: { path: string; apply: (content: string, version: string) => Result
   { path: "src-tauri/Cargo.lock", apply: cargoLock },
 ];
 
-// Phase 1: read and compute every change. Any failure throws before a single
-// file is written, so a mid-run error cannot leave the versions half-bumped.
+// 先读取并验证所有改动，预检失败时不写文件。
 const planned: { file: string; path: string; next: string; previous: string; changed: boolean }[] = [];
 for (const edit of edits) {
   const file = resolve(edit.path);
   const content = await Bun.file(file).text();
   const { next, previous } = edit.apply(content, version);
   planned.push({ file, path: edit.path, next, previous, changed: next !== content });
+}
+
+if (new Set(planned.map((p) => p.previous)).size !== 1) {
+  throw new Error(`Version mismatch: ${planned.map((p) => `${p.path}=${p.previous}`).join(", ")}`);
+}
+if (!planned.some((p) => p.changed)) {
+  console.log(`All ${planned.length} files already at ${version}.`);
+  process.exit(0);
 }
 
 // Phase 2: write only after every change has been computed successfully.

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { FolderOpen, LoaderCircle, Pause, Play, Settings2 } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,7 @@ import { PlaylistDialog } from "./PlaylistDialog";
 import { DownloadQueue } from "./DownloadQueue";
 import { DownloadSettings } from "./DownloadSettings";
 import { downloadLabels } from "./messages";
-import type { DownloadTask } from "./queue";
+import { selectedQualityIds, type DownloadTask } from "./queue";
 import { TaskCard } from "./TaskCard";
 import { useDownloadComposer } from "./useDownloadComposer";
 import { useDownloadQueue } from "./useDownloadQueue";
@@ -36,6 +36,32 @@ export function DownloadPage({ language, active, queue, setQueue, downloading, o
   const onEnqueued = useCallback(() => changeFilter("all"), [changeFilter]);
   const composer = useDownloadComposer({ queue, setQueue, native, onEnqueued });
   const openAuth = useCallback(() => setSettingsOpen(true), []);
+  const { visibleTasks, selecting, selectedIds, cancelling, cancelError, folderError, selectTask,
+    changeResolution, retryPreview, openFolder, cancelTask, removeTask, prepareForStart, replaceLink } = downloads;
+  const qualityIds = useMemo(() => selecting ? selectedQualityIds(visibleTasks, selectedIds) : [],
+    [selecting, visibleTasks, selectedIds]);
+
+  // 两个操作依赖最新队列，保持传给 memo 卡片的函数引用不变。
+  const actions = useRef({ onStartDownloads, replaceLink });
+  useLayoutEffect(() => {
+    actions.current = { onStartDownloads, replaceLink };
+  }, [onStartDownloads, replaceLink]);
+  const retry = useCallback((id: string) => {
+    prepareForStart();
+    void actions.current.onStartDownloads(id);
+  }, [prepareForStart]);
+  const relink = useCallback((id: string, url: URL) => actions.current.replaceLink(id, url), []);
+  const cards = useMemo(() => visibleTasks.map((task) => (
+    <TaskCard key={task.id} task={task} t={t} labels={labels} native={native}
+      selecting={selecting} selected={selectedIds.has(task.id)}
+      cancelling={Boolean(task.submitted && cancelling.has(task.id))}
+      actionError={task.submitted && cancelError === task.id ? labels.cancelErrorText
+        : folderError === task.id ? labels.folderError : undefined}
+      onSelect={selectTask} onResolution={changeResolution} onRetryPreview={retryPreview}
+      onAuth={openAuth} onOpenFolder={openFolder} onReplaceLink={task.needsLink ? relink : undefined}
+      onRetry={retry} onCancel={cancelTask} onRemove={removeTask} />
+  )), [visibleTasks, t, labels, native, selecting, selectedIds, cancelling, cancelError, folderError,
+    selectTask, changeResolution, retryPreview, openAuth, openFolder, relink, retry, cancelTask, removeTask]);
 
   return (
     <main aria-label={t.download} hidden={!active} className="@container min-h-0 min-w-0 flex-1 flex-col data-[active=true]:flex" data-active={active}>
@@ -53,18 +79,9 @@ export function DownloadPage({ language, active, queue, setQueue, downloading, o
             onAddTask={() => document.getElementById("download-link")?.focus()} onShowAll={() => changeFilter("all")}
             onFilter={changeFilter} onToggleSelection={downloads.toggleSelection}
             onSelectAll={downloads.selectAll} onRemoveSelected={() => downloads.removeTasks(downloads.visibleSelectedIds)}
-            onApplyQuality={(quality) => downloads.changeQualityForTasks(downloads.visibleSelectedIds, quality)}>
-            {downloads.visibleTasks.map((task) => (
-              <TaskCard key={task.id} task={task} t={t} labels={labels} native={native}
-                selecting={downloads.selecting} selected={downloads.selectedIds.has(task.id)}
-                cancelling={Boolean(task.submitted && downloads.cancelling.has(task.id))}
-                actionError={task.submitted && downloads.cancelError === task.id ? labels.cancelErrorText
-                  : downloads.folderError === task.id ? labels.folderError : undefined}
-                onSelect={downloads.selectTask} onResolution={downloads.changeResolution} onRetryPreview={downloads.retryPreview}
-                onAuth={openAuth} onOpenFolder={downloads.openFolder} onReplaceLink={task.needsLink ? downloads.replaceLink : undefined}
-                onRetry={(id) => { downloads.prepareForStart(); void onStartDownloads(id); }}
-                onCancel={downloads.cancelTask} onRemove={downloads.removeTask} />
-            ))}
+            canApplyQuality={qualityIds.length > 0}
+            onApplyQuality={(quality) => downloads.changeQualityForTasks(qualityIds, quality)}>
+            {cards}
           </DownloadQueue>
         </div>
       </div>

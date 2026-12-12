@@ -6,7 +6,9 @@
 - 仓库：`https://github.com/KL-Hook/QT-Hook`
 - 默认维护人：`@KL-Hook`（项目 Owner，可按目录在各自 README 中覆盖）
 
-> **新接入开发者请先读**：[`project-guide.md`](project-guide.md) —— 一站式项目文档，覆盖项目背景、技术栈、架构、功能模块、本地部署、配置、排障与版本记录。各专题的深度文档见下方各目录。
+- 搭建环境、理解模块：先读[项目指南](project-guide.md)，遇到代码细节再查[开发手册](development/project-handbook.md)。
+- 验证改动：按[测试策略](testing/README.md)运行本地检查和平台验收。
+- 发版或更新：以[部署指南](deployment/README.md)为准；对外变更记在[变更记录](changelog/CHANGELOG.md)。
 
 ## 1. 目录结构
 

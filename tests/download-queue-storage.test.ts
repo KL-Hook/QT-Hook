@@ -51,6 +51,23 @@ test("restore ignores unknown schemas and caps the queue", () => {
   expect(restoreQueue(queue)).toHaveLength(MAX_QUEUE_TASKS);
 });
 
+test("corrupt current queue recovers sanitized legacy data without reviving a cleared queue", () => {
+  for (const broken of ["{", JSON.stringify({ version: 1, tasks: null })]) {
+    const storage = memoryStorage();
+    storage.setItem(queueStorageKey, broken);
+    storage.setItem(legacyQueueStorageKey, JSON.stringify([task({ status: "running", url: "https://example.com/?sig=private" })]));
+    const result = loadQueue(storage);
+    expect(result.readFailed).toBe(true);
+    expect(result.queue[0]).toMatchObject({ status: "waiting", needsLink: true, url: "" });
+    expect(storage.getItem(legacyQueueStorageKey)).toBeNull();
+    expect(storage.getItem(queueStorageKey)).not.toContain("private");
+    expect(loadQueue(storage).queue).toEqual(result.queue);
+    saveQueue([], storage);
+    storage.setItem(legacyQueueStorageKey, JSON.stringify([task()]));
+    expect(loadQueue(storage).queue).toEqual([]);
+  }
+});
+
 test("legacy migration strips sensitive URLs and metadata before deleting old storage", () => {
   const storage = memoryStorage();
   const urls = [

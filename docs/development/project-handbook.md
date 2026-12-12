@@ -2,9 +2,9 @@
 
 > 桌面端视频下载工具 `QT-Hook`。基于 Tauri 2 + Rust 后端 + React/TypeScript 前端，使用 yt-dlp 下载、FFmpeg 合并/转码，提供多语言界面、系统托盘、代理与依赖管理。
 >
-> 本文档是项目的单一事实来源，供开发者与 AI 协作者快速理解全貌、定位代码并正确执行开发/调试/维护操作。文中所有命令均在仓库根目录 `/home/hook/桌面/hook/tauri-hook` 下执行，除非另有说明。
+> 本文档供开发者与协作者定位代码、搭建环境并执行维护操作。除非另有说明，命令均从仓库根目录执行；版本、依赖与运行行为以当前配置和源码为准。
 
-- 版本：`0.1.3`（`src-tauri/tauri.conf.json`）
+- 应用版本：见 `src-tauri/tauri.conf.json`；发版流程见[部署指南](../deployment/README.md)。
 - 应用标识：`top.hook`
 - 产品名：`QT-Hook`，窗口标题：`QT-Hook`
 - 文档中心：仓库 `docs/`（结构与管理规范见 [../README.md](../README.md)，变更记录见 [../changelog/CHANGELOG.md](../changelog/CHANGELOG.md)）
@@ -67,7 +67,7 @@ QT-Hook 是一个跨平台桌面应用，核心能力：
 
 ### 2.3 平台与构建工具
 
-- **操作系统**：正式发布仅 Linux（amd64 / arm64 `.deb`）；Windows x64 与 macOS arm64 仅在 CI 做构建与启动 smoke 验证，不纳入正式发布。
+- **操作系统**：CI 覆盖 Linux x64、Windows x64、macOS Apple Silicon / Intel；产物与更新能力见[部署指南](../deployment/README.md)。
 - **包管理器**：前端 Bun，后端 Cargo。
 - **CI**：GitHub Actions（`.github/workflows/`）。
 
@@ -235,8 +235,7 @@ tauri-hook/
 │   └── download-auth-messages.test.ts
 │
 ├── .github/workflows/
-│   ├── ci.yml                         # PR/推送 CI（前端 + Rust + 跨平台 smoke）
-│   └── release.yml                    # Linux Lite .deb 自动发布草稿
+│   └── ci.yml                         # 标签与手动触发：前端检查、原生构建和发布草稿
 │
 └── src-tauri/                         # Rust 后端
     ├── Cargo.toml / Cargo.lock        # crate 与依赖锁
@@ -406,30 +405,11 @@ bun run tauri build --config src-tauri/tauri.sidecar.conf.json --target <目标�
 
 内置程序名 `qt-hook-yt-dlp`（Windows 带 `.exe`）。
 
-### 7.3 CI 自动发布（Linux Lite）
+### 7.3 CI 与发布
 
-`.github/workflows/release.yml` 在 Ubuntu 24.04 的 amd64 与 arm64 原生 runner 上并行构建 Lite `.deb`：安装系统依赖 → 恢复 Cargo 缓存 → 运行测试 → 校验包版本/架构/内容。两架构均成功后，创建含安装包与 `SHA256SUMS` 的 GitHub Release 草稿。带 `-beta` 等预发布后缀的标签标记为 Pre-release。
+`.github/workflows/ci.yml` 先构建前端资产，再在各原生 runner 上执行 Rust 检查和打包。普通分支推送与 PR 不自动触发；可以手动留空 `release_tag` 执行纯 CI。发布支持标签推送或手动指定已存在的标签；前置检查会确认标签与版本及构建提交一致。
 
-正式发布步骤：
-
-```bash
-# 1. 更新 src-tauri/tauri.conf.json 的 version 并提交
-# 2. 推送分支与标签（标签与版本一致）
-git push origin main
-git tag v0.1.3
-git push origin v0.1.3
-# 3. 在 GitHub Releases 检查草稿，确认两架构安装包后 Publish release
-```
-
-用户下载后可用 `sha256sum --ignore-missing -c SHA256SUMS` 校验。工作流使用内置 `GITHUB_TOKEN`，仓库需启用 Actions 并允许发布任务的 `contents: write` 权限。当前自动发布仅含 Lite；Full 内置 GPL FFmpeg 的分发合规确认后再纳入。
-
-### 7.4 PR CI（验证，不发布）
-
-`.github/workflows/ci.yml`：
-
-- **frontend job**（ubuntu-24.04）：`bun install --frozen-lockfile` → `bun test tests` → 脚本 tsc + `bun run build`。
-- **native job**（matrix：linux-x64 / windows-x64 / macos-arm64）：安装平台依赖 → 固定 Rust toolchain → `cargo fmt --check` → 前端构建 → `cargo test --locked` → `cargo clippy -D warnings`；非 Linux 额外构建安装包并做最小安装/启动 smoke，产物上传为 7 天短期 artifact。
-- Windows/macOS 仅验证，不改变 Linux 正式发布范围。
+发布签名、产物清单和验收步骤统一见[部署指南](../deployment/README.md)。下载发布产物后，可用 `sha256sum --ignore-missing -c SHA256SUMS` 校验已下载文件。
 
 ---
 
@@ -502,7 +482,7 @@ await invoke("open_download_folder", { id: task.id });
 ## 10. 已知范围与约束
 
 - 设置中的系统集成项（自启、托盘、网络测试）为桌面专属，浏览器预览会禁用。
-- 正式发布仅 Linux；Windows/macOS 仅 CI 验证，不扩大发布范围。
+- Linux 的应用内更新仅支持 AppImage；deb、Flatpak 和 macOS 不走内置更新通道。
 - 界面固定深色主题，主方向 `ltr`（含阿拉伯语），避免侧栏与窗口控件镜像。
 - 自动启动、托盘、硬件加速的权威状态来自 Rust 与桌面设置文件，不能仅凭 `localStorage` 判断。
 - 本仓库不包含 Next.js；工作区规则中关于 `node_modules/next/dist/docs/` 的提示仅适用于另一工作区 `Next-web`，与本项目无关。

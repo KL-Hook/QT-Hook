@@ -121,6 +121,14 @@ test("summarizeQueue counts every status and keeps runnable tasks out of termina
   expect(summary.runnable).toBe(4);
 });
 
+test("pause closes this batch to late events but allows a new download", () => {
+  const accept = acceptDownloadEvents(new Set(["t1"]));
+  expect(accept({ id: "t1", status: "waiting" })).toBe(true);
+  expect(accept({ id: "t1", status: "running" })).toBe(false);
+  expect(accept({ id: "t1", status: "cancelled" })).toBe(false);
+  expect(downloadRequests([task({ status: "waiting", submitted: false })])).toHaveLength(1);
+});
+
 test("a download batch rejects late progress and duplicate terminal results", () => {
   const accept = acceptDownloadEvents(new Set(["a", "b"]));
   expect(accept({ id: "unknown", status: "running" })).toBe(false);

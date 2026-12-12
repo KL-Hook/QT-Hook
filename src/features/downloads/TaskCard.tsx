@@ -63,7 +63,7 @@ export const TaskCard = memo(function TaskCard({
   const cancelLabel = cancelling ? labels.cancelling : labels.cancelDownload;
 
   return (
-    <li className="flex min-w-0 flex-col rounded-lg border bg-card px-2.5 py-3 data-[selected=true]:border-primary/55 @md:px-3" data-selected={selected && removable}>
+    <li className="[content-visibility:auto] [contain-intrinsic-block-size:auto_64px] flex min-w-0 flex-col rounded-lg border bg-card px-2.5 py-3 data-[selected=true]:border-primary/55 @md:px-3" data-selected={selected && removable}>
       <div className="flex min-w-0 items-start gap-2.5 @md:gap-3">
         {selecting && <input type="checkbox" className="mt-2 size-4 shrink-0 accent-primary disabled:opacity-40"
           aria-label={`${labels.selectTask} · ${title}`} checked={selected && removable} disabled={!removable}

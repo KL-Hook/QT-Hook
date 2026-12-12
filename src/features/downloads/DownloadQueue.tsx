@@ -19,6 +19,7 @@ type QueueProps = {
   onToggleSelection: () => void;
   onSelectAll: (checked: boolean) => void;
   onRemoveSelected: () => void;
+  canApplyQuality: boolean;
   onApplyQuality: (quality: QualityKey) => void;
   children: React.ReactNode;
   hasTasks: boolean;
@@ -28,7 +29,7 @@ type QueueProps = {
 };
 
 export function DownloadQueue({ t, labels, counts, filter, selecting, selectable, selectedIds,
-  onFilter, onToggleSelection, onSelectAll, onRemoveSelected, onApplyQuality, children, hasTasks, native, onAddTask, onShowAll }: QueueProps) {
+  onFilter, onToggleSelection, onSelectAll, onRemoveSelected, canApplyQuality, onApplyQuality, children, hasTasks, native, onAddTask, onShowAll }: QueueProps) {
   const allSelected = selectedIds.length > 0 && selectable.length === selectedIds.length;
   return (
     <section aria-label={t.queue} className="space-y-3">
@@ -61,7 +62,7 @@ export function DownloadQueue({ t, labels, counts, filter, selecting, selectable
           {labels.selectAll}
         </label>
         <div className="flex flex-wrap items-center gap-2">
-          <Select disabled={!selectedIds.length} onValueChange={(value) => { if (value) onApplyQuality(value as QualityKey); }}>
+          <Select disabled={!canApplyQuality} value={null} onValueChange={(value) => { if (value) onApplyQuality(value as QualityKey); }}>
             <SelectTrigger aria-label={t.bulkQuality} className="h-8 w-36 bg-background">
               <SelectValue placeholder={t.bulkQuality} />
             </SelectTrigger>
