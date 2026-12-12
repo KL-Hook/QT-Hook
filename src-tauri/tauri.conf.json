@@ -52,7 +52,7 @@
         "languages": ["SimpChinese", "TradChinese", "English"]
       },
       "wix": {
-        "language": ["zh-CN", "en-US"]
+        "language": "zh-CN"
       }
     },
     "icon": [
