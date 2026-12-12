@@ -72,7 +72,7 @@ pub(crate) fn atomic_commit(source: &Path, target: &Path) -> Result<(), String> 
         if had_target {
             fs::rename(target, &backup).map_err(|e| e.to_string())?;
         }
-        return match fs::rename(source, target) {
+        match fs::rename(source, target) {
             Ok(()) => {
                 if had_target {
                     let _ = fs::remove_file(&backup);
@@ -85,7 +85,7 @@ pub(crate) fn atomic_commit(source: &Path, target: &Path) -> Result<(), String> 
                 }
                 Err(e.to_string())
             }
-        };
+        }
     }
     #[cfg(not(windows))]
     fs::rename(source, target).map_err(|e| e.to_string())
