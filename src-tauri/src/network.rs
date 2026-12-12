@@ -16,7 +16,7 @@ pub(crate) enum ConnectionError {
     Unavailable,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "mode", rename_all = "camelCase")]
 pub(crate) enum ProxySettings {
     #[default]

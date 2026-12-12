@@ -33,6 +33,31 @@ fn open_external(url: String) -> Result<(), String> {
     tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|error| error.to_string())
 }
 
+/// Returns how the app is installed, so the UI offers in-app updates only where they
+/// work (NSIS on Windows, AppImage on Linux). deb / Flatpak must update through their
+/// own package manager instead of the AppImage updater.
+#[tauri::command]
+fn updater_install_kind() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "nsis"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "dmg"
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("APPIMAGE").is_some() {
+            "appimage"
+        } else if std::env::var_os("FLATPAK_ID").is_some() {
+            "flatpak"
+        } else {
+            "deb"
+        }
+    }
+}
+
 fn save_window_size(app: &AppHandle) {
     if let Some(size) = app.try_state::<SavedWindowSize>()
         && let Err(error) = size.save(app)
@@ -124,6 +149,13 @@ pub fn run() {
                 window_size.restore(&mut window_config);
             }
             app.manage(window_size);
+            let initial_proxy = crate::network::ProxySettings::default();
+            let playlist_client = download::build_playlist_client(initial_proxy.clone())
+                .map_err(|error| error.to_owned())?;
+            app.manage(download::PlaylistClient(std::sync::Mutex::new((
+                initial_proxy,
+                playlist_client,
+            ))));
             let window = WebviewWindowBuilder::from_config(app, &window_config)?.build()?;
             #[cfg(target_os = "linux")]
             window.with_webview(|view| {
@@ -195,7 +227,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             open_external,
+            updater_install_kind,
             download::get_download_preview,
+            download::get_playlist_preview,
             download_auth::get_download_auth_settings,
             download_auth::reset_download_auth_settings,
             download_auth::detect_download_browsers,
@@ -208,6 +242,7 @@ pub fn run() {
             download_desktop::open_download_directory,
             download::run_download_queue,
             download::cancel_download,
+            download::pause_downloads,
             dependencies::get_ytdlp_status,
             dependencies::check_ytdlp_stable_update,
             dependencies::get_dependency_source,

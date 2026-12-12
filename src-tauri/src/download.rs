@@ -1,9 +1,10 @@
 //! Download orchestration patterned after Youwee: separate option validation,
 //! process execution, and task-scoped progress reporting.
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::HashSet,
-    fs,
+    error::Error,
+    fmt, fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -49,6 +50,13 @@ impl TaskControl {
             self.stop();
         }
         true
+    }
+
+    fn cancel_all(&mut self) -> Vec<String> {
+        let ids: Vec<String> = self.pending.iter().cloned().collect();
+        self.cancelled.extend(ids.iter().cloned());
+        self.stop();
+        ids
     }
 
     fn spawn(&mut self, id: &str, mut command: Command) -> Result<(), &'static str> {
@@ -163,6 +171,23 @@ pub(crate) async fn cancel_download(window: WebviewWindow, id: String) -> Result
     tauri::async_runtime::spawn_blocking(move || {
         batch.map_or(Ok(false), |batch| {
             Ok(batch.lock().map_err(|_| "download_failed")?.cancel(&id))
+        })
+    })
+    .await
+    .map_err(|_| "download_failed")?
+}
+
+#[tauri::command]
+pub(crate) async fn pause_downloads(window: WebviewWindow) -> Result<Vec<String>, String> {
+    super::require_main(&window)?;
+    let batch = DOWNLOADS
+        .lock()
+        .map_err(|_| "download_failed")?
+        .batch
+        .clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        batch.map_or(Ok(Vec::new()), |batch| {
+            Ok(batch.lock().map_err(|_| "download_failed")?.cancel_all())
         })
     })
     .await
@@ -525,6 +550,1514 @@ pub(crate) async fn get_download_preview(
     .await
     .map_err(|_| "preview_unavailable")?
     .map_err(String::from)
+}
+
+const PLAYLIST_MAX_LIMIT: usize = 200;
+// The collection endpoint returns every episode in one response, so keep a much higher cap and
+// let the frontend reveal entries progressively instead of hiding episodes behind the probe limit.
+const COLLECTION_MAX_ENTRIES: usize = 1000;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlaylistEntry {
+    index: usize,
+    id: String,
+    title: String,
+    url: String,
+    duration: Option<f64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlaylistPreview {
+    title: String,
+    total: usize,
+    truncated: bool,
+    /// 下一页的起始序号；缺省表示当前列表已取完。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_start: Option<usize>,
+    /// 打开列表时需要定位的条目，例如用户正在观看的 PGC 剧集。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    focus_id: Option<String>,
+    /// 非致命告警（如部分合集补全失败），空时不序列化，保持前端契约兼容。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
+    entries: Vec<PlaylistEntry>,
+}
+
+/// 列表解析错误：对外只暴露稳定 code（IPC / 前端使用），detail 仅写入日志。
+#[derive(Debug)]
+struct PlaylistError {
+    code: &'static str,
+    detail: String,
+}
+
+impl PlaylistError {
+    fn new(code: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+        }
+    }
+
+    fn from_static(code: &'static str) -> Self {
+        Self {
+            code,
+            detail: String::new(),
+        }
+    }
+
+    fn code(&self) -> &'static str {
+        self.code
+    }
+}
+
+impl fmt::Display for PlaylistError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.detail.is_empty() {
+            f.write_str(self.code)
+        } else {
+            write!(f, "{}: {}", self.code, self.detail)
+        }
+    }
+}
+
+impl Error for PlaylistError {}
+
+impl From<&'static str> for PlaylistError {
+    fn from(code: &'static str) -> Self {
+        Self::from_static(code)
+    }
+}
+
+/// 日志用的 URL 标签：只保留 host + path，避免把查询参数中的令牌写入日志。
+fn playlist_url_label(url: &tauri::Url) -> String {
+    let host = url.host_str().unwrap_or("<unknown>");
+    format!("{}://{}{}", url.scheme(), host, url.path())
+}
+
+fn playlist_api_label(url: &str) -> String {
+    match tauri::Url::parse(url) {
+        Ok(parsed) => playlist_url_label(&parsed),
+        Err(_) => url.to_owned(),
+    }
+}
+
+fn map_playlist_error(stage: &str, url_label: &str, error: PlaylistError) -> String {
+    eprintln!("QT-Hook playlist {stage} failed for {url_label}: {error}");
+    error.code().to_owned()
+}
+
+#[derive(Deserialize)]
+struct RawPlaylist {
+    title: Option<String>,
+    playlist_count: Option<usize>,
+    entries: Option<Vec<RawPlaylistEntry>>,
+}
+
+#[derive(Deserialize)]
+struct RawPlaylistEntry {
+    id: Option<String>,
+    title: Option<String>,
+    url: Option<String>,
+    webpage_url: Option<String>,
+    duration: Option<f64>,
+}
+
+// Multi-page videos, collections and series all come back as flat entries; entries without a
+// usable webpage URL are dropped instead of failing the whole list. `start` is the 1-based
+// index of the first entry in this page, so paginated pages keep stable, unique indexes.
+fn parse_playlist(text: &str, start: usize, limit: usize) -> Result<PlaylistPreview, &'static str> {
+    let raw: RawPlaylist = serde_json::from_str(text).map_err(|_| "playlist_unavailable")?;
+    let start = start.max(1);
+    let mut entries: Vec<PlaylistEntry> = Vec::new();
+    let mut scanned = 0usize;
+    for entry in raw.entries.unwrap_or_default() {
+        scanned += 1;
+        let Some(candidate) = entry.webpage_url.or(entry.url) else {
+            continue;
+        };
+        let Ok(url) = media_url(&candidate) else {
+            continue;
+        };
+        let id = entry.id.unwrap_or_default();
+        let title = entry
+            .title
+            .map(|title| title.trim().to_string())
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| {
+                if id.is_empty() {
+                    format!("Item {}", entries.len() + 1)
+                } else {
+                    id.clone()
+                }
+            });
+        entries.push(PlaylistEntry {
+            index: start + scanned - 1,
+            id,
+            title,
+            url: url.into(),
+            duration: entry.duration,
+        });
+    }
+    if entries.is_empty() {
+        return Err("playlist_empty");
+    }
+    let fetched = entries.len();
+    // yt-dlp 总是多取一条用于判断后面是否还有条目，所以 fetched > limit 时必有下一页。
+    let truncated = fetched > limit;
+    entries.truncate(limit);
+    let reached = start + scanned - 1;
+    Ok(PlaylistPreview {
+        title: raw
+            .title
+            .map(|title| title.trim().to_string())
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| "Playlist".into()),
+        total: raw.playlist_count.unwrap_or(reached).max(reached),
+        truncated,
+        next_start: truncated.then_some(reached),
+        focus_id: None,
+        warnings: Vec::new(),
+        entries,
+    })
+}
+
+#[derive(Deserialize)]
+struct ViewResponse {
+    data: Option<ViewData>,
+}
+
+#[derive(Deserialize)]
+struct ViewData {
+    bvid: Option<String>,
+    title: Option<String>,
+    duration: Option<f64>,
+    pages: Option<Vec<ViewPage>>,
+    ugc_season: Option<UgcSeason>,
+}
+
+#[derive(Deserialize)]
+struct ViewPage {
+    page: Option<usize>,
+    part: Option<String>,
+    duration: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct UgcSeason {
+    title: Option<String>,
+    sections: Option<Vec<UgcSection>>,
+}
+
+#[derive(Deserialize)]
+struct UgcSection {
+    episodes: Option<Vec<UgcEpisode>>,
+}
+
+#[derive(Deserialize)]
+struct UgcEpisode {
+    bvid: Option<String>,
+    title: Option<String>,
+    arc: Option<UgcArc>,
+}
+
+#[derive(Deserialize)]
+struct UgcArc {
+    duration: Option<f64>,
+}
+
+fn collection_preview(season: UgcSeason, limit: usize) -> Result<PlaylistPreview, &'static str> {
+    let mut entries: Vec<PlaylistEntry> = Vec::new();
+    for section in season.sections.unwrap_or_default() {
+        for episode in section.episodes.unwrap_or_default() {
+            let Some(bvid) = episode.bvid.filter(|bvid| !bvid.is_empty()) else {
+                continue;
+            };
+            let title = episode
+                .title
+                .map(|title| title.trim().to_string())
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| bvid.clone());
+            entries.push(PlaylistEntry {
+                index: entries.len() + 1,
+                id: bvid.clone(),
+                title,
+                url: format!("https://www.bilibili.com/video/{bvid}"),
+                duration: episode.arc.and_then(|arc| arc.duration),
+            });
+        }
+    }
+    if entries.is_empty() {
+        return Err("playlist_empty");
+    }
+    let total = entries.len();
+    let truncated = total > limit;
+    entries.truncate(limit);
+    Ok(PlaylistPreview {
+        title: season
+            .title
+            .map(|title| title.trim().to_string())
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| "合集".into()),
+        total,
+        truncated,
+        // 合集接口一次返回全部剧集，不做分页加载。
+        next_start: None,
+        focus_id: None,
+        warnings: Vec::new(),
+        entries,
+    })
+}
+
+fn video_pages_preview(data: ViewData, url: &tauri::Url) -> Result<PlaylistPreview, &'static str> {
+    let bvid = data.bvid.ok_or("playlist_unavailable")?;
+    let title = data
+        .title
+        .map(|title| title.trim().to_owned())
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| bvid.clone());
+    let pages = data.pages.unwrap_or_default();
+    if pages.len() <= 1 {
+        // 单视频只用于让前端确认“不是列表”，不再额外运行 yt-dlp 列表探测。
+        return Ok(PlaylistPreview {
+            title: title.clone(),
+            total: 1,
+            truncated: false,
+            next_start: None,
+            focus_id: None,
+            warnings: Vec::new(),
+            entries: vec![PlaylistEntry {
+                index: 1,
+                id: bvid.clone(),
+                title,
+                url: format!("https://www.bilibili.com/video/{bvid}"),
+                duration: data
+                    .duration
+                    .or_else(|| pages.first().and_then(|page| page.duration)),
+            }],
+        });
+    }
+    let current_page = url
+        .query_pairs()
+        .find(|(key, _)| key == "p")
+        .and_then(|(_, value)| value.parse::<usize>().ok())
+        .filter(|page| *page > 1);
+    let entries = pages
+        .into_iter()
+        .filter_map(|page| {
+            let number = page.page?;
+            let part = page
+                .part
+                .map(|part| part.trim().to_owned())
+                .filter(|part| !part.is_empty());
+            Some(PlaylistEntry {
+                index: 0,
+                id: format!("{bvid}?p={number}"),
+                title: part
+                    .map_or_else(|| format!("P{number}"), |part| format!("P{number} {part}")),
+                url: format!("https://www.bilibili.com/video/{bvid}?p={number}"),
+                duration: page.duration,
+            })
+        })
+        .collect();
+    let mut preview = paginate_entries(title, entries, 1, COLLECTION_MAX_ENTRIES)?;
+    preview.focus_id = current_page.map(|page| format!("{bvid}?p={page}"));
+    Ok(preview)
+}
+
+// 视频详情同时包含合集和分 P 信息，一次请求即可区分单视频、多 P 与合集。
+// 返回 Ok(None) 表示不是该解析器适用的链接；返回 Err 表示适用但失败，上层记录后回退 yt-dlp。
+async fn read_bilibili_video(
+    client: &reqwest::Client,
+    url: &tauri::Url,
+) -> Result<Option<PlaylistPreview>, PlaylistError> {
+    if !url
+        .host_str()
+        .is_some_and(|host| host == "bilibili.com" || host.ends_with(".bilibili.com"))
+    {
+        return Ok(None);
+    }
+    let mut parts = url.path().split('/').filter(|part| !part.is_empty());
+    if parts.next() != Some("video") {
+        return Ok(None);
+    }
+    let Some(id) = parts.next() else {
+        return Ok(None);
+    };
+    let query = if id.starts_with("BV") {
+        format!("bvid={id}")
+    } else {
+        let Some(aid) = id.strip_prefix("av") else {
+            return Ok(None);
+        };
+        format!("aid={aid}")
+    };
+    let label = format!("bilibili view ({query})");
+    let response = client
+        .get(format!(
+            "https://api.bilibili.com/x/web-interface/view?{query}"
+        ))
+        .header("Referer", "https://www.bilibili.com")
+        .send()
+        .await
+        .map_err(|error| {
+            PlaylistError::new(
+                "playlist_unavailable",
+                format!("{label} request failed: {error}"),
+            )
+        })?;
+    let status = response.status();
+    if status.as_u16() == 412 {
+        return Err(PlaylistError::new(
+            "playlist_empty_anonymous",
+            format!("{label} returned 412"),
+        ));
+    }
+    if !status.is_success() {
+        return Err(PlaylistError::new(
+            "playlist_unavailable",
+            format!("{label} returned HTTP {status}"),
+        ));
+    }
+    let body = response.text().await.map_err(|error| {
+        PlaylistError::new(
+            "playlist_unavailable",
+            format!("{label} body read failed: {error}"),
+        )
+    })?;
+    let view: ViewResponse = serde_json::from_str(&body).map_err(|error| {
+        PlaylistError::new(
+            "playlist_unavailable",
+            format!("{label} json parse failed: {error}"),
+        )
+    })?;
+    let Some(mut data) = view.data else {
+        // 接口可访问但 data 缺失，视为解析失败，交由上层记录后回退 yt-dlp。
+        return Err(PlaylistError::new(
+            "playlist_empty",
+            format!("{label} returned empty data"),
+        ));
+    };
+    if let Some(season) = data.ugc_season.take() {
+        let focus_id = data.bvid.clone();
+        let mut preview = collection_preview(season, COLLECTION_MAX_ENTRIES)?;
+        // 合集/系列中的每个条目都有独立 BV，因此可以像 PGC 当前集一样定位。
+        preview.focus_id = focus_id;
+        return Ok(Some(preview));
+    }
+    Ok(Some(video_pages_preview(data, url)?))
+}
+
+#[derive(Deserialize)]
+struct BilibiliResponse<T> {
+    code: i32,
+    data: Option<T>,
+    result: Option<T>,
+}
+
+async fn bilibili_api<T: DeserializeOwned>(
+    client: &reqwest::Client,
+    url: String,
+    referer: &str,
+) -> Result<T, PlaylistError> {
+    let label = playlist_api_label(&url);
+    let response = client
+        .get(&url)
+        .header("Referer", referer)
+        .send()
+        .await
+        .map_err(|error| {
+            PlaylistError::new(
+                "playlist_unavailable",
+                format!("{label} request failed: {error}"),
+            )
+        })?;
+    let status = response.status();
+    if status.as_u16() == 412 {
+        return Err(PlaylistError::new(
+            "playlist_empty_anonymous",
+            format!("{label} returned 412"),
+        ));
+    }
+    if !status.is_success() {
+        return Err(PlaylistError::new(
+            "playlist_unavailable",
+            format!("{label} returned HTTP {status}"),
+        ));
+    }
+    let body = response.text().await.map_err(|error| {
+        PlaylistError::new(
+            "playlist_unavailable",
+            format!("{label} body read failed: {error}"),
+        )
+    })?;
+    let parsed: BilibiliResponse<T> = serde_json::from_str(&body).map_err(|error| {
+        PlaylistError::new(
+            "playlist_unavailable",
+            format!("{label} json parse failed: {error}"),
+        )
+    })?;
+    match parsed.code {
+        0 => parsed.data.or(parsed.result).ok_or_else(|| {
+            PlaylistError::new("playlist_empty", format!("{label} returned empty data"))
+        }),
+        -352 | -401 | -403 => Err(PlaylistError::new(
+            "playlist_empty_anonymous",
+            format!("{label} returned business code {}", parsed.code),
+        )),
+        _ => Err(PlaylistError::new(
+            "playlist_unavailable",
+            format!("{label} returned business code {}", parsed.code),
+        )),
+    }
+}
+
+#[derive(Deserialize)]
+struct SpaceArchive {
+    bvid: Option<String>,
+    title: Option<String>,
+    duration: Option<f64>,
+}
+
+fn space_archive_entry(archive: SpaceArchive, group: Option<&str>) -> Option<PlaylistEntry> {
+    let bvid = archive.bvid?.trim().to_owned();
+    if bvid.is_empty() {
+        return None;
+    }
+    let title = archive
+        .title
+        .map(|title| title.trim().to_owned())
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| bvid.clone());
+    let title = group
+        .filter(|group| !group.is_empty())
+        .map_or_else(|| title.clone(), |group| format!("{group} · {title}"));
+    Some(PlaylistEntry {
+        index: 0,
+        id: bvid.clone(),
+        title,
+        url: format!("https://www.bilibili.com/video/{bvid}"),
+        duration: archive.duration,
+    })
+}
+
+fn paginate_entries(
+    title: String,
+    mut entries: Vec<PlaylistEntry>,
+    start: usize,
+    limit: usize,
+) -> Result<PlaylistPreview, &'static str> {
+    for (index, entry) in entries.iter_mut().enumerate() {
+        entry.index = index + 1;
+    }
+    let total = entries.len();
+    let offset = start.max(1) - 1;
+    let page: Vec<_> = entries.into_iter().skip(offset).take(limit).collect();
+    if page.is_empty() {
+        return Err("playlist_empty");
+    }
+    let next_start = (offset + page.len() < total).then_some(offset + page.len() + 1);
+    Ok(PlaylistPreview {
+        title,
+        total,
+        truncated: next_start.is_some(),
+        next_start,
+        focus_id: None,
+        warnings: Vec::new(),
+        entries: page,
+    })
+}
+
+#[derive(Deserialize)]
+struct UploadData {
+    archives: Option<Vec<SpaceArchive>>,
+    page: Option<UploadPage>,
+}
+
+#[derive(Deserialize)]
+struct UploadPage {
+    total: Option<usize>,
+}
+
+fn upload_preview(
+    mid: u64,
+    data: UploadData,
+    start: usize,
+) -> Result<PlaylistPreview, &'static str> {
+    let total = data.page.and_then(|page| page.total).unwrap_or(0);
+    let entries: Vec<_> = data
+        .archives
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|archive| space_archive_entry(archive, None))
+        .enumerate()
+        .map(|(offset, mut entry)| {
+            entry.index = start + offset;
+            entry
+        })
+        .collect();
+    if entries.is_empty() {
+        return Err("playlist_empty");
+    }
+    let reached = start + entries.len() - 1;
+    let next_start = (reached < total).then_some(reached + 1);
+    Ok(PlaylistPreview {
+        title: format!("UP 主 {mid} 的投稿"),
+        total: total.max(reached),
+        truncated: next_start.is_some(),
+        next_start,
+        focus_id: None,
+        warnings: Vec::new(),
+        entries,
+    })
+}
+
+async fn read_space_uploads(
+    client: &reqwest::Client,
+    mid: u64,
+    start: usize,
+    limit: usize,
+) -> Result<PlaylistPreview, PlaylistError> {
+    // 旧的 x/space/wbi/arc/search 需要 WBI 且容易风控；该接口同样返回 UP 主全部投稿。
+    let page_size = limit.min(100);
+    let page = (start.max(1) - 1) / page_size + 1;
+    let data: UploadData = bilibili_api(
+        client,
+        format!(
+            "https://api.bilibili.com/x/series/recArchivesByKeywords?mid={mid}&keywords=&pn={page}&ps={page_size}"
+        ),
+        &format!("https://space.bilibili.com/{mid}/upload/video"),
+    )
+    .await?;
+    Ok(upload_preview(mid, data, start)?)
+}
+
+#[derive(Deserialize)]
+struct SpaceListsData {
+    items_lists: Option<SpaceItemsLists>,
+}
+
+#[derive(Deserialize)]
+struct SpaceItemsLists {
+    page: Option<UploadPage>,
+    seasons_list: Option<Vec<SpaceGroup>>,
+    series_list: Option<Vec<SpaceGroup>>,
+}
+
+#[derive(Deserialize)]
+struct SpaceGroup {
+    archives: Option<Vec<SpaceArchive>>,
+    meta: Option<SpaceGroupMeta>,
+}
+
+#[derive(Deserialize)]
+struct SpaceGroupMeta {
+    name: Option<String>,
+    title: Option<String>,
+    total: Option<usize>,
+    season_id: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct SpaceArchivesData {
+    archives: Option<Vec<SpaceArchive>>,
+    page: Option<UploadPage>,
+}
+
+async fn read_full_season(
+    client: &reqwest::Client,
+    mid: u64,
+    season_id: u64,
+) -> Result<Vec<SpaceArchive>, PlaylistError> {
+    let mut archives = Vec::new();
+    for page in 1..=20 {
+        let data: SpaceArchivesData = bilibili_api(
+            client,
+            format!(
+                "https://api.bilibili.com/x/polymer/web-space/seasons_archives_list?mid={mid}&season_id={season_id}&sort_reverse=false&page_num={page}&page_size=100"
+            ),
+            &format!("https://space.bilibili.com/{mid}/lists"),
+        )
+        .await?;
+        let total = data.page.and_then(|page| page.total).unwrap_or(0);
+        let page_archives = data.archives.unwrap_or_default();
+        let count = page_archives.len();
+        archives.extend(page_archives);
+        if count == 0 || archives.len() >= total {
+            break;
+        }
+    }
+    Ok(archives)
+}
+
+/// Runs `fetch` for each item with at most `limit` concurrent tasks, returning results
+/// in the same order as `items`. Bounding concurrency avoids flooding Bilibili (which
+/// answers with 412) when many collections need a full-season fetch at once.
+async fn run_bounded<T, R, F, Fut>(items: Vec<T>, limit: usize, fetch: F) -> Vec<R>
+where
+    T: Send + 'static,
+    R: Send + 'static,
+    F: Fn(T) -> Fut + Clone + Send + 'static,
+    Fut: std::future::Future<Output = R> + Send + 'static,
+{
+    let limit = limit.max(1);
+    let mut results: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
+    let mut iter = items.into_iter().enumerate();
+    loop {
+        let batch: Vec<(usize, T)> = iter.by_ref().take(limit).collect();
+        if batch.is_empty() {
+            break;
+        }
+        let handles: Vec<_> = batch
+            .into_iter()
+            .map(|(idx, item)| {
+                let fetch = fetch.clone();
+                tauri::async_runtime::spawn(async move { (idx, fetch(item).await) })
+            })
+            .collect();
+        for handle in handles {
+            match handle.await {
+                Ok((idx, value)) => results[idx] = Some(value),
+                Err(error) => panic!("bounded concurrent task panicked: {error}"),
+            }
+        }
+    }
+    results.into_iter().map(Option::unwrap).collect()
+}
+
+/// Merge collection/series groups into ordered, de-duplicated entries.
+/// `season_results[idx]` holds the concurrently-fetched full archive list for the group
+/// at that index: `None` means no fetch was needed, `Some(Ok)` replaces the partial
+/// archives, and `Some(Err)` keeps the partial archives and records a warning. Group
+/// order is preserved so the preview matches what the user sees on Bilibili.
+fn merge_space_groups(
+    groups: Vec<SpaceGroup>,
+    mut season_results: Vec<Option<Result<Vec<SpaceArchive>, PlaylistError>>>,
+) -> (Vec<PlaylistEntry>, Vec<String>) {
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    let mut warnings = Vec::new();
+    for (idx, group) in groups.into_iter().enumerate() {
+        let Some(meta) = group.meta else {
+            continue;
+        };
+        let name = meta
+            .name
+            .or(meta.title)
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "合集".into());
+        let mut archives = group.archives.unwrap_or_default();
+        if let Some(result) = season_results.get_mut(idx).and_then(Option::take) {
+            match result {
+                Ok(full) => archives = full,
+                Err(_error) => {
+                    warnings.push(format!("合集「{name}」的完整列表加载失败，仅显示部分内容"));
+                }
+            }
+        }
+        for archive in archives {
+            if let Some(entry) = space_archive_entry(archive, Some(&name))
+                && seen.insert(entry.url.clone())
+            {
+                entries.push(entry);
+            }
+        }
+    }
+    (entries, warnings)
+}
+
+async fn read_space_lists(
+    client: &reqwest::Client,
+    mid: u64,
+    start: usize,
+    limit: usize,
+) -> Result<PlaylistPreview, PlaylistError> {
+    let mut groups = Vec::new();
+    for page in 1..=20 {
+        let data: SpaceListsData = bilibili_api(
+            client,
+            format!(
+                "https://api.bilibili.com/x/polymer/web-space/seasons_series_list?mid={mid}&page_num={page}&page_size=50"
+            ),
+            &format!("https://space.bilibili.com/{mid}/lists"),
+        )
+        .await?;
+        let Some(lists) = data.items_lists else {
+            break;
+        };
+        let total = lists.page.and_then(|page| page.total).unwrap_or(0);
+        let seasons = lists.seasons_list.unwrap_or_default();
+        let series = lists.series_list.unwrap_or_default();
+        let count = seasons.len() + series.len();
+        groups.extend(seasons);
+        groups.extend(series);
+        if count == 0 || groups.len() >= total {
+            break;
+        }
+    }
+    // Which collections are missing archives and need a full-season fetch. The index maps
+    // back to `groups` so the final merge preserves the original ordering.
+    let mut season_results: Vec<Option<Result<Vec<SpaceArchive>, PlaylistError>>> =
+        (0..groups.len()).map(|_| None).collect();
+    let mut pending: Vec<(usize, u64)> = Vec::new();
+    for (idx, group) in groups.iter().enumerate() {
+        let Some(meta) = group.meta.as_ref() else {
+            continue;
+        };
+        let archives_len = group.archives.as_ref().map(|a| a.len()).unwrap_or(0);
+        let expected = meta.total.unwrap_or(archives_len);
+        if let Some(season_id) = meta.season_id
+            && archives_len < expected
+        {
+            pending.push((idx, season_id));
+        }
+    }
+    if !pending.is_empty() {
+        // Bound concurrency: Bilibili returns 412 when too many requests hit at once.
+        const SEASON_CONCURRENCY: usize = 4;
+        let owned_client = client.clone();
+        let fetch = move |(idx, season_id): (usize, u64)| {
+            let client = owned_client.clone();
+            async move {
+                (
+                    idx,
+                    season_id,
+                    read_full_season(&client, mid, season_id).await,
+                )
+            }
+        };
+        let fetched = run_bounded(pending, SEASON_CONCURRENCY, fetch).await;
+        for (idx, season_id, result) in fetched {
+            if let Err(ref error) = result {
+                eprintln!(
+                    "QT-Hook playlist: failed to load full season {season_id} (mid {mid}): {error}"
+                );
+            }
+            season_results[idx] = Some(result);
+        }
+    }
+    let (entries, warnings) = merge_space_groups(groups, season_results);
+    let mut preview = paginate_entries(format!("UP 主 {mid} 的合集与系列"), entries, start, limit)?;
+    preview.warnings = warnings;
+    Ok(preview)
+}
+
+#[derive(Deserialize)]
+struct PgcSeason {
+    title: Option<String>,
+    season_title: Option<String>,
+    episodes: Option<Vec<PgcEpisode>>,
+}
+
+#[derive(Deserialize)]
+struct PgcEpisode {
+    id: Option<u64>,
+    title: Option<String>,
+    long_title: Option<String>,
+    duration: Option<f64>,
+    link: Option<String>,
+    share_url: Option<String>,
+}
+
+fn bangumi_preview(
+    season: PgcSeason,
+    focus_id: Option<u64>,
+) -> Result<PlaylistPreview, &'static str> {
+    let title = season
+        .season_title
+        .or(season.title)
+        .map(|title| title.trim().to_owned())
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| "剧集".into());
+    let entries = season
+        .episodes
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|episode| {
+            let id = episode.id?;
+            let title = [episode.title.as_deref(), episode.long_title.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let url = episode
+                .link
+                .or(episode.share_url)
+                .filter(|url| url.starts_with("https://www.bilibili.com/bangumi/play/"))
+                .unwrap_or_else(|| format!("https://www.bilibili.com/bangumi/play/ep{id}"));
+            Some(PlaylistEntry {
+                index: 0,
+                id: id.to_string(),
+                title: if title.is_empty() {
+                    format!("第 {id} 集")
+                } else {
+                    title
+                },
+                url,
+                // PGC 接口的时长单位是毫秒。
+                duration: episode.duration.map(|duration| duration / 1000.0),
+            })
+        })
+        .collect();
+    // 剧集一次返回，保证第 200 集之后的当前集也能直接定位，不受首屏分页限制。
+    let mut preview = paginate_entries(title, entries, 1, COLLECTION_MAX_ENTRIES)?;
+    preview.focus_id = focus_id.map(|id| id.to_string());
+    Ok(preview)
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum BangumiTarget {
+    Season(u64),
+    Episode(u64),
+}
+
+async fn read_bangumi(
+    client: &reqwest::Client,
+    target: BangumiTarget,
+) -> Result<PlaylistPreview, PlaylistError> {
+    let (query, focus_id) = match target {
+        BangumiTarget::Season(id) => (format!("season_id={id}"), None),
+        BangumiTarget::Episode(id) => (format!("ep_id={id}"), Some(id)),
+    };
+    let season: PgcSeason = bilibili_api(
+        client,
+        format!("https://api.bilibili.com/pgc/view/web/season?{query}"),
+        "https://www.bilibili.com",
+    )
+    .await?;
+    Ok(bangumi_preview(season, focus_id)?)
+}
+
+fn read_playlist(
+    ytdlp: &Path,
+    url: &tauri::Url,
+    proxy: &crate::network::ProxySettings,
+    auth: &super::download_auth::DownloadAuthSettings,
+    start: usize,
+    limit: usize,
+) -> Result<PlaylistPreview, &'static str> {
+    let mut output = tempfile::tempfile().map_err(|_| "playlist_unavailable")?;
+    let mut command = Command::new(ytdlp);
+    let start = start.max(1);
+    // 多取一条（playlist-end + 1）用来判断后面是否还有条目，供「加载更多」使用。
+    let end = start + limit;
+    // Deliberately not using ytdlp_command(): that one forces --no-playlist --playlist-items 1.
+    command.args([
+        "--ignore-config",
+        "--no-plugin-dirs",
+        "--flat-playlist",
+        "--skip-download",
+        "--socket-timeout",
+        "12",
+        "--retries",
+        "0",
+        "--extractor-retries",
+        "0",
+        "--playlist-start",
+        &start.to_string(),
+        "--playlist-end",
+        &end.to_string(),
+        "--dump-single-json",
+        "--",
+    ]);
+    super::network::apply_download_proxy(&mut command, proxy);
+    let _cookies = super::download_auth::apply_cookie_args(&mut command, auth, url)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command
+        .arg(url.as_str())
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(output.try_clone().map_err(|_| "playlist_unavailable")?)
+        .spawn()
+        .map_err(|_| "yt_dlp_unavailable")?;
+    let began = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return Err("playlist_unavailable"),
+            Ok(None) if began.elapsed() < Duration::from_secs(60) => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("playlist_unavailable");
+            }
+        }
+    }
+    output.rewind().map_err(|_| "playlist_unavailable")?;
+    let mut text = String::new();
+    output
+        .take(8 * 1024 * 1024)
+        .read_to_string(&mut text)
+        .map_err(|_| "playlist_unavailable")?;
+    // 已配置 Cookie 时的空结果基本可以确定是该 UP 主没有投稿，未配置时更可能是匿名风控。
+    match parse_playlist(&text, start, limit) {
+        Err("playlist_empty") if !auth.is_configured() => Err("playlist_empty_anonymous"),
+        result => result,
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum SpaceTarget {
+    Uploads(u64),
+    Lists(u64),
+}
+
+fn space_target(url: &tauri::Url) -> Option<SpaceTarget> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    if !(host == "bilibili.com" || host.ends_with(".bilibili.com")) {
+        return None;
+    }
+    let segments: Vec<_> = url
+        .path()
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    let (mid, rest) = if host.starts_with("space.") {
+        (segments.first()?, &segments[1..])
+    } else if segments.first() == Some(&"space") {
+        (segments.get(1)?, &segments[2..])
+    } else {
+        return None;
+    };
+    let mid = mid.parse::<u64>().ok()?;
+    Some(if rest.first() == Some(&"lists") {
+        SpaceTarget::Lists(mid)
+    } else {
+        SpaceTarget::Uploads(mid)
+    })
+}
+
+fn bangumi_target(url: &tauri::Url) -> Option<BangumiTarget> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    if !(host == "bilibili.com" || host.ends_with(".bilibili.com")) {
+        return None;
+    }
+    let segments: Vec<_> = url
+        .path()
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if segments.get(0..2) != Some(&["bangumi", "play"]) {
+        return None;
+    }
+    let id = segments.get(2)?;
+    if let Some(id) = id.strip_prefix("ss") {
+        return id.parse::<u64>().ok().map(BangumiTarget::Season);
+    }
+    id.strip_prefix("ep")?
+        .parse::<u64>()
+        .ok()
+        .map(BangumiTarget::Episode)
+}
+
+/// Shared HTTP client for Bilibili playlist previews. Reusing one client keeps the
+/// underlying connection pool alive across paginated requests instead of rebuilding it
+/// (and re-doing the TLS handshake) on every preview / load-more call.
+pub(crate) struct PlaylistClient(
+    pub std::sync::Mutex<(crate::network::ProxySettings, reqwest::Client)>,
+);
+
+pub(crate) fn build_playlist_client(
+    proxy: crate::network::ProxySettings,
+) -> Result<reqwest::Client, &'static str> {
+    let builder = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .timeout(Duration::from_secs(15));
+    let builder =
+        crate::network::apply_proxy(builder, proxy).map_err(|_| "playlist_unavailable")?;
+    builder.build().map_err(|_| "playlist_unavailable")
+}
+
+#[tauri::command]
+pub(crate) async fn get_playlist_preview(
+    window: WebviewWindow,
+    state: tauri::State<'_, crate::desktop::DesktopState>,
+    client: tauri::State<'_, PlaylistClient>,
+    url: String,
+    limit: Option<usize>,
+    start: Option<usize>,
+) -> Result<PlaylistPreview, String> {
+    let dependencies = super::dependencies::directory(&window)?;
+    let url = media_url(&url)?;
+    let auth = super::download_auth::load(window.app_handle())?;
+    let proxy = state
+        .settings
+        .lock()
+        .map_err(|_| "playlist_unavailable")?
+        .proxy
+        .clone();
+    let limit = limit.unwrap_or(100).clamp(1, PLAYLIST_MAX_LIMIT);
+    let start = start.unwrap_or(1).max(1);
+    // Reuse the pooled client, rebuilding it only when the proxy setting changes so
+    // Bilibili API requests honour the same proxy as the yt-dlp fallback.
+    let client = {
+        let mut guard = client.0.lock().map_err(|_| "playlist_unavailable")?;
+        if guard.0 != proxy {
+            *guard = (proxy.clone(), build_playlist_client(proxy.clone())?);
+        }
+        guard.1.clone()
+    };
+    let proxy = super::network::effective_proxy(proxy);
+    let label = playlist_url_label(&url);
+    if let Some(target) = bangumi_target(&url) {
+        return read_bangumi(&client, target)
+            .await
+            .map_err(|error| map_playlist_error("bangumi", &label, error));
+    }
+    if let Some(target) = space_target(&url) {
+        let result = match target {
+            SpaceTarget::Uploads(mid) => read_space_uploads(&client, mid, start, limit).await,
+            SpaceTarget::Lists(mid) => read_space_lists(&client, mid, start, limit).await,
+        };
+        return result.map_err(|error| map_playlist_error("space", &label, error));
+    }
+    match read_bilibili_video(&client, &url).await {
+        Ok(Some(preview)) => return Ok(preview),
+        Ok(None) => {} // 不是 B 站视频链接，继续走 yt-dlp 回退。
+        Err(error) => {
+            // B 站视频接口失败时仍回退 yt-dlp，但记录失败原因。
+            eprintln!("QT-Hook playlist bilibili video parser failed for {label}: {error}");
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let ytdlp = super::dependencies::download_ytdlp(&dependencies)?;
+        read_playlist(&ytdlp, &url, &proxy, &auth, start, limit)
+    })
+    .await
+    .map_err(|_| "playlist_unavailable".to_owned())?
+    .map_err(|code| {
+        eprintln!("QT-Hook playlist yt-dlp fallback failed for {label}: {code}");
+        code.to_owned()
+    })
+}
+
+#[cfg(test)]
+mod playlist_tests {
+    use super::parse_playlist;
+    use super::{SpaceArchive, SpaceGroup, SpaceGroupMeta, merge_space_groups, run_bounded};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const SAMPLE: &str = r#"{
+        "_type": "playlist",
+        "title": "合集测试",
+        "playlist_count": 3,
+        "entries": [
+            {"id": "BV1", "title": "P1", "url": "https://www.bilibili.com/video/BV1?p=1"},
+            {"id": "BV1", "title": "P2", "webpage_url": "https://www.bilibili.com/video/BV1?p=2"},
+            {"id": "BV1", "title": "P3", "url": "https://www.bilibili.com/video/BV1?p=3"}
+        ]
+    }"#;
+
+    #[test]
+    fn parses_multi_page_entries() {
+        let preview = parse_playlist(SAMPLE, 1, 100).unwrap();
+        assert_eq!(preview.title, "合集测试");
+        assert_eq!(preview.total, 3);
+        assert!(!preview.truncated);
+        assert_eq!(preview.next_start, None);
+        assert_eq!(preview.entries.len(), 3);
+        assert_eq!(preview.entries[1].index, 2);
+        assert!(preview.entries[1].url.contains("p=2"));
+    }
+
+    #[test]
+    fn truncates_and_points_to_next_page() {
+        let preview = parse_playlist(SAMPLE, 1, 2).unwrap();
+        assert_eq!(preview.entries.len(), 2);
+        assert!(preview.truncated);
+        assert_eq!(preview.total, 3);
+        assert_eq!(preview.next_start, Some(3));
+    }
+
+    #[test]
+    fn offsets_indexes_by_start() {
+        let preview = parse_playlist(SAMPLE, 11, 2).unwrap();
+        assert_eq!(preview.entries[0].index, 11);
+        assert_eq!(preview.entries[1].index, 12);
+        assert_eq!(preview.next_start, Some(13));
+        assert_eq!(preview.total, 13);
+    }
+
+    #[test]
+    fn classifies_space_uploads_and_lists() {
+        let uploads = [
+            "https://space.bilibili.com/354/video",
+            "https://space.bilibili.com/354",
+            "https://space.bilibili.com/354/upload/video",
+            "https://space.bilibili.com/354/dynamic?spm_id_from=333.1",
+            "https://www.bilibili.com/space/354",
+            "https://m.bilibili.com/space/354/",
+        ];
+        for case in uploads {
+            let url = tauri::Url::parse(case).unwrap();
+            assert_eq!(
+                super::space_target(&url),
+                Some(super::SpaceTarget::Uploads(354)),
+                "{case}"
+            );
+        }
+        let url =
+            tauri::Url::parse("https://space.bilibili.com/354/lists?spm_id_from=333.1").unwrap();
+        assert_eq!(
+            super::space_target(&url),
+            Some(super::SpaceTarget::Lists(354))
+        );
+        assert_eq!(
+            super::space_target(
+                &tauri::Url::parse("https://space.bilibili.com/abc/video").unwrap()
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn classifies_bangumi_seasons_and_episodes() {
+        let season = tauri::Url::parse(
+            "https://www.bilibili.com/bangumi/play/ss28747?spm_id_from=333.337.0.0",
+        )
+        .unwrap();
+        assert_eq!(
+            super::bangumi_target(&season),
+            Some(super::BangumiTarget::Season(28747))
+        );
+        let episode = tauri::Url::parse("https://www.bilibili.com/bangumi/play/ep12345").unwrap();
+        assert_eq!(
+            super::bangumi_target(&episode),
+            Some(super::BangumiTarget::Episode(12345))
+        );
+        let video = tauri::Url::parse("https://www.bilibili.com/video/BV1xx").unwrap();
+        assert_eq!(super::bangumi_target(&video), None);
+    }
+
+    #[test]
+    fn parses_space_upload_page() {
+        let data: super::UploadData = serde_json::from_str(
+            r#"{
+                "archives": [
+                    {"bvid": "BV1", "title": "第一个投稿", "duration": 61},
+                    {"bvid": "BV2", "title": "第二个投稿", "duration": 62}
+                ],
+                "page": {"num": 1, "size": 2, "total": 22}
+            }"#,
+        )
+        .unwrap();
+        let preview = super::upload_preview(8019404, data, 1).unwrap();
+        assert_eq!(preview.title, "UP 主 8019404 的投稿");
+        assert_eq!(preview.total, 22);
+        assert_eq!(preview.next_start, Some(3));
+        assert_eq!(preview.entries.len(), 2);
+        assert_eq!(preview.entries[1].index, 2);
+        assert_eq!(preview.entries[0].url, "https://www.bilibili.com/video/BV1");
+    }
+
+    #[test]
+    fn parses_bangumi_episode_list() {
+        let season: super::PgcSeason = serde_json::from_str(
+            r#"{
+                "season_title": "测试番剧",
+                "episodes": [
+                    {"id": 101, "title": "1", "long_title": "第一集", "duration": 1440000, "link": "https://www.bilibili.com/bangumi/play/ep101"},
+                    {"id": 102, "title": "2", "long_title": "第二集", "duration": 1500000}
+                ]
+            }"#,
+        ).unwrap();
+        let preview = super::bangumi_preview(season, Some(102)).unwrap();
+        assert_eq!(preview.title, "测试番剧");
+        assert_eq!(preview.focus_id.as_deref(), Some("102"));
+        assert_eq!(preview.total, 2);
+        assert_eq!(preview.entries[0].title, "1 第一集");
+        assert_eq!(preview.entries[0].duration, Some(1440.0));
+        assert_eq!(
+            preview.entries[1].url,
+            "https://www.bilibili.com/bangumi/play/ep102"
+        );
+    }
+
+    #[test]
+    fn detects_single_video_from_view_pages() {
+        let data: super::ViewData = serde_json::from_str(
+            r#"{
+                "bvid": "BV1aeyjzFEkp",
+                "title": "单视频",
+                "duration": 123,
+                "pages": [{"page": 1, "part": "", "duration": 123}]
+            }"#,
+        )
+        .unwrap();
+        let url =
+            tauri::Url::parse("https://www.bilibili.com/video/BV1aeyjzFEkp/?spm_id_from=333.1007")
+                .unwrap();
+        let preview = super::video_pages_preview(data, &url).unwrap();
+        assert_eq!(preview.total, 1);
+        assert_eq!(preview.entries.len(), 1);
+        assert_eq!(preview.entries[0].duration, Some(123.0));
+        assert_eq!(preview.focus_id, None);
+    }
+
+    #[test]
+    fn builds_multi_page_list_and_focuses_current_part() {
+        let data: super::ViewData = serde_json::from_str(
+            r#"{
+                "bvid": "BV1",
+                "title": "多 P 视频",
+                "pages": [
+                    {"page": 1, "part": "上篇", "duration": 60},
+                    {"page": 2, "part": "中篇", "duration": 61},
+                    {"page": 3, "part": "下篇", "duration": 62}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let url = tauri::Url::parse("https://www.bilibili.com/video/BV1?p=2").unwrap();
+        let preview = super::video_pages_preview(data, &url).unwrap();
+        assert_eq!(preview.total, 3);
+        assert_eq!(preview.focus_id.as_deref(), Some("BV1?p=2"));
+        assert_eq!(preview.entries[1].title, "P2 中篇");
+        assert_eq!(
+            preview.entries[2].url,
+            "https://www.bilibili.com/video/BV1?p=3"
+        );
+    }
+
+    #[test]
+    fn parses_ugc_season_collection() {
+        let season: super::UgcSeason = serde_json::from_str(
+            r#"{
+                "title": "合集·示例",
+                "sections": [{"episodes": [
+                    {"bvid": "BV1aaa", "title": "第一集", "arc": {"duration": 100}},
+                    {"bvid": "BV1bbb", "title": "第二集", "arc": {"duration": 200}}
+                ]}]
+            }"#,
+        )
+        .unwrap();
+        let preview = super::collection_preview(season, 100).unwrap();
+        assert_eq!(preview.title, "合集·示例");
+        assert_eq!(preview.entries.len(), 2);
+        assert_eq!(preview.total, 2);
+        assert!(!preview.truncated);
+        assert_eq!(
+            preview.entries[0].url,
+            "https://www.bilibili.com/video/BV1aaa"
+        );
+        assert_eq!(preview.entries[1].duration, Some(200.0));
+    }
+
+    #[test]
+    fn rejects_entries_without_url() {
+        let result = parse_playlist(r#"{"entries": [{"id": "x", "title": "no url"}]}"#, 1, 100);
+        assert_eq!(result.err(), Some("playlist_empty"));
+    }
+
+    #[test]
+    fn playlist_error_keeps_code_and_detail() {
+        let error = super::PlaylistError::new("playlist_empty", "view returned empty data");
+        assert_eq!(error.code(), "playlist_empty");
+        let rendered = error.to_string();
+        assert!(rendered.contains("playlist_empty"));
+        assert!(rendered.contains("view returned empty data"));
+    }
+
+    #[test]
+    fn playlist_error_from_static_has_no_detail() {
+        let error: super::PlaylistError = "playlist_unavailable".into();
+        assert_eq!(error.code(), "playlist_unavailable");
+        assert_eq!(error.to_string(), "playlist_unavailable");
+    }
+
+    #[test]
+    fn url_label_omits_query_tokens() {
+        let url =
+            tauri::Url::parse("https://space.bilibili.com/123/lists?token=secret&spm=1").unwrap();
+        let label = super::playlist_url_label(&url);
+        assert_eq!(label, "https://space.bilibili.com/123/lists");
+        assert!(!label.contains("token"));
+        assert!(!label.contains("secret"));
+    }
+
+    #[test]
+    fn warnings_omitted_when_empty() {
+        let data: super::UploadData = serde_json::from_str(
+            r#"{"archives":[{"bvid":"BV1","title":"t","duration":1}],"page":{"num":1,"size":1,"total":1}}"#,
+        )
+        .unwrap();
+        let preview = super::upload_preview(1, data, 1).unwrap();
+        let json = serde_json::to_value(&preview).unwrap();
+        assert!(json.get("warnings").is_none());
+    }
+
+    #[test]
+    fn warnings_serialized_when_present() {
+        let data: super::UploadData = serde_json::from_str(
+            r#"{"archives":[{"bvid":"BV1","title":"t","duration":1}],"page":{"num":1,"size":1,"total":1}}"#,
+        )
+        .unwrap();
+        let mut preview = super::upload_preview(1, data, 1).unwrap();
+        preview.warnings = vec!["部分合集加载失败".into()];
+        let json = serde_json::to_value(&preview).unwrap();
+        let warnings = json
+            .get("warnings")
+            .and_then(|value| value.as_array())
+            .unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0], "部分合集加载失败");
+    }
+
+    #[test]
+    fn build_playlist_client_succeeds() {
+        // The client is built for a given proxy; get_playlist_preview caches one per
+        // proxy setting in managed State instead of rebuilding its pool on every call.
+        let client = super::build_playlist_client(crate::network::ProxySettings::Direct)
+            .expect("playlist client should build");
+        let _cloned = client.clone();
+    }
+
+    fn space_group(
+        name: &str,
+        bvids: &[&str],
+        total: Option<usize>,
+        season_id: Option<u64>,
+    ) -> SpaceGroup {
+        SpaceGroup {
+            archives: Some(
+                bvids
+                    .iter()
+                    .map(|bvid| SpaceArchive {
+                        bvid: Some((*bvid).to_owned()),
+                        title: None,
+                        duration: None,
+                    })
+                    .collect(),
+            ),
+            meta: Some(SpaceGroupMeta {
+                name: Some(name.to_owned()),
+                title: None,
+                total,
+                season_id,
+            }),
+        }
+    }
+
+    #[test]
+    fn merge_preserves_group_order_and_dedupes_by_url() {
+        let groups = vec![
+            space_group("合集A", &["BV1"], None, None),
+            space_group("合集B", &["BV1", "BV2"], None, None),
+        ];
+        let results = vec![None, None];
+        let (entries, warnings) = merge_space_groups(groups, results);
+        assert!(warnings.is_empty());
+        // BV1 appears in both groups; only the first (合集A) is kept, then BV2.
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].title.starts_with("合集A"));
+        assert!(entries[1].title.starts_with("合集B"));
+    }
+
+    #[test]
+    fn merge_uses_full_archives_when_fetch_succeeds() {
+        let groups = vec![space_group("合集A", &["BV1"], Some(3), Some(1))];
+        let results = vec![Some(Ok(vec![
+            SpaceArchive {
+                bvid: Some("BV1".into()),
+                title: None,
+                duration: None,
+            },
+            SpaceArchive {
+                bvid: Some("BV2".into()),
+                title: None,
+                duration: None,
+            },
+            SpaceArchive {
+                bvid: Some("BV3".into()),
+                title: None,
+                duration: None,
+            },
+        ]))];
+        let (entries, warnings) = merge_space_groups(groups, results);
+        assert!(warnings.is_empty());
+        assert_eq!(entries.len(), 3);
+    }
+
+    #[test]
+    fn merge_keeps_partial_archives_and_warns_when_fetch_fails() {
+        let groups = vec![space_group("合集X", &["BV1"], Some(5), Some(7))];
+        let results = vec![Some(Err(super::PlaylistError::from_static(
+            "playlist_unavailable",
+        )))];
+        let (entries, warnings) = merge_space_groups(groups, results);
+        // Partial archives from the group listing are still shown...
+        assert_eq!(entries.len(), 1);
+        // ...and the user is warned that the list is incomplete.
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("合集X"));
+    }
+
+    #[test]
+    fn merge_skips_groups_without_meta() {
+        let groups = vec![
+            SpaceGroup {
+                archives: Some(vec![]),
+                meta: None,
+            },
+            space_group("合集B", &["BV2"], None, None),
+        ];
+        let results = vec![None, None];
+        let (entries, _) = merge_space_groups(groups, results);
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].title.starts_with("合集B"));
+    }
+
+    #[test]
+    fn run_bounded_returns_results_in_input_order() {
+        let fetch = |i: usize| async move { i * 10 };
+        let results = tauri::async_runtime::block_on(async {
+            run_bounded(vec![1, 2, 3, 4, 5], 2, fetch).await
+        });
+        assert_eq!(results, vec![10, 20, 30, 40, 50]);
+    }
+
+    #[test]
+    fn run_bounded_never_exceeds_the_concurrency_limit() {
+        use std::sync::Arc;
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+        let limit = 3usize;
+        let count = 10usize;
+        let fetch = {
+            let in_flight = in_flight.clone();
+            let max_seen = max_seen.clone();
+            move |_| {
+                let in_flight = in_flight.clone();
+                let max_seen = max_seen.clone();
+                async move {
+                    let n = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_seen.fetch_max(n, Ordering::SeqCst);
+                    // Occupy the task briefly so siblings in the same batch overlap.
+                    tauri::async_runtime::spawn_blocking(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    })
+                    .await
+                    .unwrap();
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+        };
+        tauri::async_runtime::block_on(async {
+            run_bounded(vec![(); count], limit, fetch).await;
+        });
+        assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+        assert_eq!(max_seen.load(Ordering::SeqCst), limit);
+    }
 }
 
 fn build_command(

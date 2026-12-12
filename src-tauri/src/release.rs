@@ -64,9 +64,30 @@ pub(crate) fn atomic_commit(source: &Path, target: &Path) -> Result<(), String> 
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     #[cfg(windows)]
-    if target.exists() {
-        fs::remove_file(target).map_err(|e| e.to_string())?;
+    {
+        // Windows rename cannot overwrite an existing file. Swap via a backup so a
+        // failed replacement never loses the previous version.
+        let backup = target.with_extension("bak");
+        let had_target = target.exists();
+        if had_target {
+            fs::rename(target, &backup).map_err(|e| e.to_string())?;
+        }
+        return match fs::rename(source, target) {
+            Ok(()) => {
+                if had_target {
+                    let _ = fs::remove_file(&backup);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                if had_target {
+                    let _ = fs::rename(&backup, target);
+                }
+                Err(e.to_string())
+            }
+        };
     }
+    #[cfg(not(windows))]
     fs::rename(source, target).map_err(|e| e.to_string())
 }
 

@@ -1,15 +1,21 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { getDownloadMessages, type LanguageCode } from "@/lib/i18n";
 import type { Preferences } from "@/features/settings/model";
 import { notifyDownloadSummary } from "./notify";
-import { acceptDownloadEvents, isRunnable, nextPreviewTask, type DownloadTask, type PreviewFormat } from "./queue";
+import {
+  acceptDownloadEvents,
+  isRunnable,
+  nextPreviewTasks,
+  type DownloadTask,
+  type PreviewFormat,
+  type TaskEvent,
+} from "./queue";
+import { createProgressCoalescer } from "./eventCoalescer";
 
-type TaskEvent =
-  | { id: string; status: "running"; percent: number }
-  | { id: string; status: "completed"; path: string; outputAvailable: boolean; height?: number | null }
-  | { id: string; status: "cancelled" }
-  | { id: string; status: "failed"; error: string };
+const PREVIEW_CONCURRENCY = 3;
+
+type Preview = { title?: string | null; thumbnail?: string | null; duration?: number | null; heights?: number[]; formats?: PreviewFormat[] };
 
 /** Keep a manual pick across preview refreshes, preferring the exact format id. */
 function previewSelection(task: DownloadTask, preview?: { heights?: number[]; formats?: PreviewFormat[] }) {
@@ -40,31 +46,36 @@ export function useDownloadRunner(
   language: LanguageCode,
 ) {
   const [downloading, setDownloading] = useState(false);
+  const [pausing, setPausing] = useState(false);
 
-  const previewTask = nextPreviewTask(queue);
-  const previewId = previewTask?.id;
-  const previewUrl = previewTask?.url;
-  const previewRevision = previewTask?.previewRevision;
+  // Previews run a few at a time instead of one per queue pass; in-flight keys stop a batch
+  // refresh from re-issuing requests for tasks that are still being resolved.
+  const inFlight = useRef(new Set<string>());
+  const previewBatch = nextPreviewTasks(queue, PREVIEW_CONCURRENCY);
+  const previewKey = previewBatch.map((task) => `${task.id}:${task.url}:${task.previewRevision ?? 0}`).join("|");
   useEffect(() => {
-    if (!isTauri() || !previewId || !previewUrl) return;
-    let currentRequest = true;
-    type Preview = { title?: string | null; thumbnail?: string | null; duration?: number | null; heights?: number[]; formats?: PreviewFormat[] };
-    function applyPreview(preview?: Preview, error?: unknown) {
-      if (!currentRequest) return;
-      setQueue((current) => current.map((task) => task.id === previewId && task.url === previewUrl
-        && task.previewRevision === previewRevision && task.status !== "completed" && !task.needsLink ? {
-        ...task,
-        ...previewSelection(task, preview),
+    if (!isTauri()) return;
+    function applyPreview(task: DownloadTask, preview?: Preview, error?: unknown) {
+      setQueue((current) => current.map((candidate) => candidate.id === task.id && candidate.url === task.url
+        && candidate.previewRevision === task.previewRevision && candidate.status !== "completed" && !candidate.needsLink ? {
+        ...candidate,
+        ...previewSelection(candidate, preview),
         title: preview?.title || undefined,
         thumbnail: preview?.thumbnail || undefined,
         duration: preview?.duration ?? undefined,
         previewResolved: true,
         previewNeedsAuth: error === "preview_youtube_auth_required",
-      } : task));
+      } : candidate));
     }
-    void invoke<Preview>("get_download_preview", { url: previewUrl }).then(applyPreview, (error: unknown) => applyPreview(undefined, error));
-    return () => { currentRequest = false; };
-  }, [previewId, previewUrl, previewRevision, setQueue]);
+    for (const task of previewBatch) {
+      const key = `${task.id}:${task.url}:${task.previewRevision ?? 0}`;
+      if (inFlight.current.has(key)) continue;
+      inFlight.current.add(key);
+      void invoke<Preview>("get_download_preview", { url: task.url })
+        .then((preview) => applyPreview(task, preview), (error: unknown) => applyPreview(task, undefined, error))
+        .finally(() => { inFlight.current.delete(key); });
+    }
+  }, [previewKey, setQueue]);
 
   async function startDownloads() {
     if (!isTauri() || downloading) return;
@@ -98,10 +109,14 @@ export function useDownloadRunner(
         submitted: event.status === "running",
       } : task));
     }
+    // High-frequency "running" progress events are coalesced into one state update per
+    // window to avoid re-rendering the whole queue on every percentage tick; terminal
+    // events flush buffered progress first and apply immediately.
+    const { enqueue, flush, dispose } = createProgressCoalescer(apply);
 
     setDownloading(true);
     setQueue((current) => current.map((task) => ids.has(task.id) ? { ...task, submitted: true } : task));
-    const events = new Channel<TaskEvent>(apply);
+    const events = new Channel<TaskEvent>(enqueue);
     try {
       const results = await invoke<TaskEvent[]>("run_download_queue", {
         requests,
@@ -113,7 +128,8 @@ export function useDownloadRunner(
           embedMetadata: preferences.embedMetadata,
         },
       });
-      results.forEach(apply);
+      flush();
+      results.forEach(enqueue);
       if (preferences.notifyOnComplete) {
         const messages = getDownloadMessages(language);
         void notifyDownloadSummary(
@@ -124,14 +140,31 @@ export function useDownloadRunner(
       }
     } catch (error) {
       if (error !== "download_busy") {
-        for (const { id } of requests) apply({ id, status: "failed", error: typeof error === "string" ? error : "download_failed" });
+        for (const { id } of requests) enqueue({ id, status: "failed", error: typeof error === "string" ? error : "download_failed" });
       }
     } finally {
       events.onmessage = () => {};
+      dispose();
       setDownloading(false);
       setQueue((current) => current.map((task) => ids.has(task.id) && task.submitted ? { ...task, submitted: false } : task));
     }
   }
 
-  return { downloading, startDownloads };
+  async function pauseDownloads() {
+    if (!isTauri() || !downloading) return;
+    setPausing(true);
+    try {
+      const ids = await invoke<string[]>("pause_downloads");
+      const paused = new Set(ids);
+      setQueue((current) => current.map((task) => paused.has(task.id) && task.status !== "completed"
+        ? { ...task, status: "cancelled", progress: undefined, submitted: false }
+        : task));
+    } catch {
+      // 暂停失败时不阻断界面，状态仍由下载事件推进。
+    } finally {
+      setPausing(false);
+    }
+  }
+
+  return { downloading, startDownloads, pauseDownloads, pausing };
 }

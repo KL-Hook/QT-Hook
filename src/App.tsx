@@ -34,7 +34,7 @@ function App({ initialQueue }: { initialQueue: ReturnType<typeof loadQueue> }) {
     if (changed) setQueueWriteFailed(!saveQueue(queue));
   }, [queue]);
 
-  const { downloading, startDownloads } = useDownloadRunner(queue, setQueue, desktop.preferences, appearance.language);
+  const { downloading, startDownloads, pauseDownloads, pausing } = useDownloadRunner(queue, setQueue, desktop.preferences, appearance.language);
   const { language, colorScheme } = appearance;
   const t = translations[language];
   const pageMessages = getDownloadMessages(language);
@@ -75,7 +75,10 @@ function App({ initialQueue }: { initialQueue: ReturnType<typeof loadQueue> }) {
         {queueWriteFailed && <p role="alert" className="shrink-0 px-3 py-1 text-xs text-destructive">{storageErrors.write}</p>}
         {initialQueue.cleanupFailed && <p role="alert" className="shrink-0 px-3 py-1 text-xs text-destructive">{storageErrors.cleanup}</p>}
         <Suspense fallback={page === "download" && <main className="min-h-0 flex-1" aria-busy="true" />}>
-          <DownloadPage language={language} active={page === "download"} queue={queue} setQueue={setQueue} downloading={downloading} onStartDownloads={startDownloads} />
+          <DownloadPage language={language} active={page === "download"} queue={queue} setQueue={setQueue} downloading={downloading}
+            onStartDownloads={startDownloads} onPauseDownloads={pauseDownloads} pausing={pausing}
+            speedLimitMb={desktop.preferences.speedLimitMb}
+            onSpeedLimitChange={(value) => desktop.patchPreferences({ speedLimitMb: value })} />
         </Suspense>
         {dependenciesOpened && (
           <Suspense fallback={page === "dependencies" && <main className="min-h-0 flex-1" aria-busy="true" />}>

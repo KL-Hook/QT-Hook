@@ -8,6 +8,7 @@ import {
   summarizeQueue,
   withoutId,
   type DownloadTask,
+  type QualityKey,
   type QueueFilter,
 } from "./queue";
 
@@ -68,6 +69,14 @@ export function useDownloadQueue({ queue, setQueue, downloading }: UseDownloadQu
       && (height === undefined || task.heights?.includes(height))
       && (formatId === undefined || task.formats?.some((format) => format.id === formatId))
       ? { ...task, selectedHeight: height, selectedFormatId: formatId } : task));
+  }, [setQueue]);
+
+  const changeQualityForTasks = useCallback((ids: string[], quality: QualityKey) => {
+    const targets = new Set(ids);
+    // 批量修改后清掉逐任务的手动选择，让新的分辨率预设重新参与计算。
+    setQueue((current) => current.map((task) => targets.has(task.id) && canChangeResolution(task)
+      ? { ...task, quality, selectedHeight: undefined, selectedFormatId: undefined }
+      : task));
   }, [setQueue]);
 
   const replaceLink = useCallback((id: string, url: URL) => {
@@ -155,6 +164,7 @@ export function useDownloadQueue({ queue, setQueue, downloading }: UseDownloadQu
     removeTasks,
     removeTask,
     changeResolution,
+    changeQualityForTasks,
     retryPreview,
     replaceLink,
     invalidatePreviews,

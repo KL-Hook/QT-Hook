@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { Button } from "@/components/ui/button";
@@ -21,6 +21,22 @@ export const updateMessages = {
   hi: { title: "अपडेट", current: "वर्तमान संस्करण", check: "अपडेट जाँचें", checking: "जाँच हो रही है…", latest: "आप अद्यतित हैं", available: "नया संस्करण", install: "डाउनलोड और इंस्टॉल करें", installing: "अपडेट डाउनलोड हो रहा है", ready: "अपडेट इंस्टॉल हो गया। पुनः आरंभ करें।", restart: "अभी पुनः आरंभ करें", error: "अपडेट विफल", unsupported: "केवल डेस्कटॉप ऐप में उपलब्ध" },
 } as const;
 
+// Shown instead of the install button on packages that cannot self-update.
+const manualUpdateMessages: Record<LanguageCode, string> = {
+  en: "Update via your package manager (apt / flatpak) or the Releases page",
+  "zh-Hans": "请通过包管理器（apt / flatpak）或发布页更新",
+  "zh-Hant": "請透過套件管理員（apt / flatpak）或發布頁更新",
+  ja: "パッケージマネージャー（apt / flatpak）またはリリースページで更新してください",
+  ko: "패키지 관리자(apt / flatpak) 또는 릴리스 페이지에서 업데이트하세요",
+  fr: "Mettez à jour via votre gestionnaire de paquets (apt / flatpak) ou la page Releases",
+  de: "Aktualisieren Sie über Ihren Paketmanager (apt / flatpak) oder die Releases-Seite",
+  es: "Actualice con su gestor de paquetes (apt / flatpak) o la página de lanzamientos",
+  pt: "Atualize pelo gerenciador de pacotes (apt / flatpak) ou pela página de Releases",
+  ru: "Обновляйте через пакетный менеджер (apt / flatpak) или страницу релизов",
+  ar: "حدِّث عبر مدير الحزم (apt / flatpak) أو صفحة الإصدارات",
+  hi: "पैकेज मैनेजर (apt / flatpak) या रिलीज़ पेज से अपडेट करें",
+};
+
 type Phase = "idle" | "checking" | "upToDate" | "available" | "installing" | "ready" | "error";
 
 export function UpdateSection({ language }: { language: LanguageCode }) {
@@ -31,11 +47,16 @@ export function UpdateSection({ language }: { language: LanguageCode }) {
   const [update, setUpdate] = useState<Update>();
   const [percent, setPercent] = useState<number>();
   const [error, setError] = useState<string>();
+  const [installKind, setInstallKind] = useState<string>();
 
   useEffect(() => {
     if (!native) return;
     void getVersion().then(setVersion).catch(() => {});
+    void invoke<string>("updater_install_kind").then(setInstallKind).catch(() => {});
   }, [native]);
+
+  // Only AppImage / NSIS self-update; deb and Flatpak use their package manager.
+  const selfUpdate = installKind !== "deb" && installKind !== "flatpak";
 
   async function checkUpdate() {
     setPhase("checking");
@@ -97,7 +118,11 @@ export function UpdateSection({ language }: { language: LanguageCode }) {
             {t.available}: <span className="font-medium tabular-nums">{update.version}</span>
           </p>
           {update.body && <p className="max-h-28 overflow-y-auto whitespace-pre-wrap text-xs text-muted-foreground">{update.body}</p>}
-          <Button size="sm" onClick={() => void install()}>{t.install}</Button>
+          {selfUpdate ? (
+            <Button size="sm" onClick={() => void install()}>{t.install}</Button>
+          ) : (
+            <p className="text-xs text-muted-foreground">{manualUpdateMessages[language]}</p>
+          )}
         </div>
       )}
       {phase === "installing" && (

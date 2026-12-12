@@ -1,5 +1,5 @@
 import { useRef, type SubmitEvent } from "react";
-import { ClipboardPaste, FileVideo, Link2, ListPlus, Music2, Plus } from "lucide-react";
+import { ClipboardPaste, FileVideo, Link2, Music2, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -22,7 +22,6 @@ type ComposerProps = {
   onLinkChange: (link: string) => void;
   onSubmit: (event: SubmitEvent<HTMLFormElement>) => void;
   onPaste: () => Promise<boolean>;
-  onBatch: () => void;
   onModeChange: (mode: MediaType) => void;
   onQualityChange: (quality: QualityKey) => void;
   onFormatChange: (format: string) => void;
@@ -51,18 +50,15 @@ function PresetSelect<T extends string>({ label, value, options, labels, onChang
 
 export function DownloadComposer({
   t, workspace, link, error, canPaste, mode, quality, format, onLinkChange, onSubmit, onPaste,
-  onBatch, onModeChange, onQualityChange, onFormatChange,
+  onModeChange, onQualityChange, onFormatChange,
 }: ComposerProps) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <section aria-labelledby="download-composer-heading" className="rounded-2xl border bg-card p-3.5 @lg:p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <div className="mb-3">
         <h2 id="download-composer-heading" className="flex items-center gap-2 text-sm font-semibold">
           <Link2 aria-hidden="true" className="size-4 text-sky-300" />{workspace.addTask}
         </h2>
-        <Button type="button" variant="outline" size="sm" onClick={onBatch}>
-          <ListPlus aria-hidden="true" />{t.batch}
-        </Button>
       </div>
       <form className="flex min-w-0 items-start gap-2" onSubmit={onSubmit} noValidate>
         <div className="relative min-w-0 flex-1">

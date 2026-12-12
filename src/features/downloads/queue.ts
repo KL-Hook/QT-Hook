@@ -18,6 +18,12 @@ export type PreviewFormat = {
   ext?: string;
 };
 
+export type TaskEvent =
+  | { id: string; status: "running"; percent: number }
+  | { id: string; status: "completed"; path: string; outputAvailable: boolean; height?: number | null }
+  | { id: string; status: "cancelled" }
+  | { id: string; status: "failed"; error: string };
+
 export type DownloadTask = {
   id: string;
   url: string;
@@ -73,8 +79,10 @@ export function isRunnable(task: DownloadTask): boolean {
   return !task.needsLink && !task.submitted && (status === "waiting" || status === "failed" || status === "cancelled");
 }
 
-export function nextPreviewTask(queue: DownloadTask[]) {
-  return queue.find((task) => task.url && !task.needsLink && !task.previewResolved && task.status !== "completed");
+export function nextPreviewTasks(queue: DownloadTask[], limit: number) {
+  return queue
+    .filter((task) => task.url && !task.needsLink && !task.previewResolved && task.status !== "completed")
+    .slice(0, limit);
 }
 
 export function canOpenTaskFolder(task: DownloadTask) {

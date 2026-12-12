@@ -68,6 +68,11 @@ pub(crate) struct DownloadAuthSettings {
 }
 
 impl DownloadAuthSettings {
+    /// 是否配置了 Cookie；未配置时空间/列表的空结果更可能是匿名风控而不是真的没有内容。
+    pub(super) fn is_configured(&self) -> bool {
+        self.mode != CookieMode::Off
+    }
+
     fn validate(mut self) -> Result<Self, &'static str> {
         match self.mode {
             CookieMode::Off => {

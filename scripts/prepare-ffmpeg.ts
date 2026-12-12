@@ -64,7 +64,9 @@ try {
   const notices = resolve(staging, "notices");
   await mkdir(notices);
   const licenseCopy = resolve(notices, "FFmpeg-Builds-LICENSE.txt");
-  const license = Bun.spawnSync(["tar", "-xJf", archive, "-O", `${archiveRoot}/LICENSE.txt`]);
+  const license = platform === "win64"
+    ? Bun.spawnSync(["tar", "-xf", archive, "-O", `${archiveRoot}/LICENSE.txt`])
+    : Bun.spawnSync(["tar", "-xJf", archive, "-O", `${archiveRoot}/LICENSE.txt`]);
   if (license.exitCode !== 0 || license.stdout.length === 0) throw new Error("Could not extract FFmpeg license");
   await Bun.write(licenseCopy, license.stdout);
   const executableNames = platform === "win64" ? ["ffmpeg.exe", "ffprobe.exe"] : ["ffmpeg", "ffprobe"];
@@ -72,7 +74,8 @@ try {
     const binary = resolve(staging, name);
     if (platform !== "win64") await chmod(binary, 0o755);
     const probe = Bun.spawnSync([binary, "-version"]);
-    if (probe.exitCode !== 0 || !probe.stdout.toString().startsWith(`${name} version `)) throw new Error(`${name} executable verification failed`);
+    const probeName = name.replace(/\.exe$/i, "");
+    if (probe.exitCode !== 0 || !probe.stdout.toString().startsWith(`${probeName} version `)) throw new Error(`${name} executable verification failed`);
   }
   await Bun.write(resolve(notices, "FFmpeg-Builds-source.txt"),
     `FFmpeg binary archive: ${releaseUrl}\nRelease tag: ${releaseTag}\nSHA-256: ${expected}\nSource: https://github.com/FFmpeg-Builds/FFmpeg-Builds\n\n` +

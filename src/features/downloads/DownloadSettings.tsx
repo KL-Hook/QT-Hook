@@ -5,6 +5,8 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetFooter, SheetTitle } from "@/components/ui/sheet";
 import type { LanguageCode } from "@/lib/i18n";
+import { getSettingsMessages } from "@/lib/i18n/settings";
+import { speedLimits } from "@/features/settings/model";
 import { browsers, getAuthMessages, modes, type Browser } from "./authMessages";
 import { useDownloadAuthSettings } from "./useDownloadAuthSettings";
 
@@ -15,10 +17,13 @@ type DownloadSettingsProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved?: () => void;
+  speedLimitMb: number | null;
+  onSpeedLimitChange: (value: number | null) => void;
 };
 
-export function DownloadSettings({ language, open, onOpenChange, onSaved }: DownloadSettingsProps) {
+export function DownloadSettings({ language, open, onOpenChange, onSaved, speedLimitMb, onSpeedLimitChange }: DownloadSettingsProps) {
   const messages = getAuthMessages(language);
+  const settingsMessages = getSettingsMessages(language);
   const id = useId();
   const {
     settings, detected, browserEntry, browserProfiles, selectedProfile, profileUnavailable,
@@ -65,6 +70,23 @@ export function DownloadSettings({ language, open, onOpenChange, onSaved }: Down
                       <SelectContent>
                         {modes.map((mode) => (
                           <SelectItem key={mode} value={mode} label={messages[mode]}>{messages[mode]}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+                <div className="grid min-w-0 grid-cols-2 items-start gap-3 sm:gap-4">
+                  <div className="min-w-0 space-y-1.5">
+                    <label htmlFor={`${id}-speed`} className="block font-medium">{settingsMessages.speedLimit}</label>
+                    <Select value={speedLimitMb === null ? "off" : String(speedLimitMb)}
+                      onValueChange={(value) => onSpeedLimitChange(!value || value === "off" ? null : Number(value))}>
+                      <SelectTrigger id={`${id}-speed`} disabled={!!busy} className="h-9 w-full min-w-0 px-2 sm:px-3">
+                        <SelectValue>{speedLimitMb === null ? settingsMessages.speedUnlimited : `${speedLimitMb} MB/s`}</SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="off" label={settingsMessages.speedUnlimited}>{settingsMessages.speedUnlimited}</SelectItem>
+                        {speedLimits.map((limit) => (
+                          <SelectItem key={limit} value={String(limit)} label={`${limit} MB/s`}>{limit} MB/s</SelectItem>
                         ))}
                       </SelectContent>
                     </Select>

@@ -1,5 +1,11 @@
 export function youtubeVideoId(value: string): string | undefined {
-  const url = new URL(value);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    // Tasks restored as needsLink intentionally have an empty URL and no cover.
+    return undefined;
+  }
   const host = url.hostname.replace(/^(www\.|m\.)/, "");
   const [, kind, pathId] = url.pathname.split("/");
   const id = host === "youtu.be" ? kind

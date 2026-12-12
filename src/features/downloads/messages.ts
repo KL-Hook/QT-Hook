@@ -54,17 +54,17 @@ export function downloadLabels(language: LanguageCode) {
   const cancelling = language === "zh-Hans" ? "正在取消" : language === "zh-Hant" ? "正在取消" : "Cancelling";
   const workspace = language === "zh-Hans" ? {
     addTask: "添加下载任务",
-    emptyHint: "粘贴链接或批量添加，任务会显示在这里。", filterEmpty: "当前状态没有任务。",
+    emptyHint: "粘贴链接，任务会显示在这里。", filterEmpty: "当前状态没有任务。",
     showAll: "查看全部任务", desktopOnly: "浏览器预览可编辑队列，下载和目录操作需要桌面应用。",
     qualityLimit: "分辨率上限", autoQuality: "自动",
   } : language === "zh-Hant" ? {
     addTask: "新增下載工作",
-    emptyHint: "貼上連結或批次新增，工作會顯示在這裡。", filterEmpty: "目前狀態沒有工作。",
+    emptyHint: "貼上連結，工作會顯示在這裡。", filterEmpty: "目前狀態沒有工作。",
     showAll: "查看全部工作", desktopOnly: "瀏覽器預覽可編輯佇列，下載及目錄操作需要桌面應用程式。",
     qualityLimit: "解析度上限", autoQuality: "自動",
   } : {
     addTask: "Add a download",
-    emptyHint: "Paste a link or add a batch to build your queue.", filterEmpty: "No tasks match this status.",
+    emptyHint: "Paste a link to build your queue.", filterEmpty: "No tasks match this status.",
     showAll: "Show all tasks", desktopOnly: "You can edit the queue in this preview. Downloads and folders require the desktop app.",
     qualityLimit: "Resolution limit", autoQuality: "Automatic",
   };

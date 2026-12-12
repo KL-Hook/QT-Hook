@@ -173,6 +173,12 @@ pub(crate) async fn install_ffmpeg(
     progress: Channel<dependencies::InstallProgress>,
 ) -> Result<DependencySourceStatus, String> {
     super::require_main(&window)?;
+    // Managed FFmpeg builds are only published for Windows and Linux. Refuse the
+    // managed install on macOS instead of downloading an unrunnable Linux binary;
+    // macOS users should rely on a system or bundled FFmpeg.
+    if cfg!(target_os = "macos") {
+        return Err("ffmpeg_managed_unsupported".to_string());
+    }
     let dir = dependencies::directory(&window)?;
     let mutation = dependencies::Mutation::start()?;
     let _ = progress.send(InstallProgress::DownloadingUnknown);

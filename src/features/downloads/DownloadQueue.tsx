@@ -2,7 +2,8 @@ import { ArrowRight, Ban, CircleAlert, CircleCheck, Clock3, Download, Layers, Li
 import { Button } from "@/components/ui/button";
 import type { getDownloadMessages } from "@/lib/i18n";
 import type { DownloadLabels } from "./messages";
-import { queueFilters, type DownloadTask, type QueueFilter } from "./queue";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { qualityOptions, queueFilters, type DownloadTask, type QualityKey, type QueueFilter } from "./queue";
 
 const icons = { all: Layers, waiting: Clock3, running: Download, completed: CircleCheck, failed: CircleAlert, cancelled: Ban };
 
@@ -18,6 +19,7 @@ type QueueProps = {
   onToggleSelection: () => void;
   onSelectAll: (checked: boolean) => void;
   onRemoveSelected: () => void;
+  onApplyQuality: (quality: QualityKey) => void;
   children: React.ReactNode;
   hasTasks: boolean;
   native: boolean;
@@ -26,7 +28,7 @@ type QueueProps = {
 };
 
 export function DownloadQueue({ t, labels, counts, filter, selecting, selectable, selectedIds,
-  onFilter, onToggleSelection, onSelectAll, onRemoveSelected, children, hasTasks, native, onAddTask, onShowAll }: QueueProps) {
+  onFilter, onToggleSelection, onSelectAll, onRemoveSelected, onApplyQuality, children, hasTasks, native, onAddTask, onShowAll }: QueueProps) {
   const allSelected = selectedIds.length > 0 && selectable.length === selectedIds.length;
   return (
     <section aria-label={t.queue} className="space-y-3">
@@ -58,9 +60,19 @@ export function DownloadQueue({ t, labels, counts, filter, selecting, selectable
             disabled={!selectable.length} onChange={(event) => onSelectAll(event.target.checked)} />
           {labels.selectAll}
         </label>
-        <Button type="button" variant="destructive" size="sm" disabled={!selectedIds.length} onClick={onRemoveSelected}>
-          <Trash2 aria-hidden="true" />{labels.deleteSelected}{selectedIds.length > 0 && ` (${selectedIds.length})`}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Select disabled={!selectedIds.length} onValueChange={(value) => { if (value) onApplyQuality(value as QualityKey); }}>
+            <SelectTrigger aria-label={t.bulkQuality} className="h-8 w-36 bg-background">
+              <SelectValue placeholder={t.bulkQuality} />
+            </SelectTrigger>
+            <SelectContent>
+              {qualityOptions.map((option) => <SelectItem key={option} value={option}>{t.qualityOptions[option]}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Button type="button" variant="destructive" size="sm" disabled={!selectedIds.length} onClick={onRemoveSelected}>
+            <Trash2 aria-hidden="true" />{labels.deleteSelected}{selectedIds.length > 0 && ` (${selectedIds.length})`}
+          </Button>
+        </div>
       </div>}
       {counts[filter] > 0 ? <ul className="grid gap-2">{children}</ul> : (
         <div className="flex min-h-36 flex-col items-center justify-center gap-2 rounded-xl border border-dashed bg-card/40 p-5 text-center">

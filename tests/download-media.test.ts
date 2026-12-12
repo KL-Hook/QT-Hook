@@ -25,6 +25,9 @@ test("youtubeVideoId rejects non-video and malformed links", () => {
   expect(youtubeVideoId("https://example.com/watch?v=dQw4w9WgXcQ")).toBeUndefined();
   expect(youtubeVideoId("https://www.youtube.com/watch?v=short")).toBeUndefined();
   expect(youtubeVideoId("https://youtu.be/")).toBeUndefined();
+  expect(youtubeVideoId("")).toBeUndefined();
+  expect(youtubeVideoId("not a url")).toBeUndefined();
+  expect(youtubeCovers("")).toEqual([]);
 });
 
 test("youtubeCovers builds fallback thumbnail URLs in order", () => {

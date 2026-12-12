@@ -1,10 +1,10 @@
 import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from "react";
-import { FolderOpen, LoaderCircle, Play, Settings2 } from "lucide-react";
+import { FolderOpen, LoaderCircle, Pause, Play, Settings2 } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { getDownloadMessages, type LanguageCode } from "@/lib/i18n";
-import { BatchLinksDialog } from "./BatchLinksDialog";
 import { DownloadComposer } from "./DownloadComposer";
+import { PlaylistDialog } from "./PlaylistDialog";
 import { DownloadQueue } from "./DownloadQueue";
 import { DownloadSettings } from "./DownloadSettings";
 import { downloadLabels } from "./messages";
@@ -20,14 +20,17 @@ type DownloadPageProps = {
   setQueue: Dispatch<SetStateAction<DownloadTask[]>>;
   downloading: boolean;
   onStartDownloads: () => Promise<void>;
+  onPauseDownloads: () => Promise<void>;
+  pausing: boolean;
+  speedLimitMb: number | null;
+  onSpeedLimitChange: (value: number | null) => void;
 };
 
-export function DownloadPage({ language, active, queue, setQueue, downloading, onStartDownloads }: DownloadPageProps) {
+export function DownloadPage({ language, active, queue, setQueue, downloading, onStartDownloads, onPauseDownloads, pausing, speedLimitMb, onSpeedLimitChange }: DownloadPageProps) {
   const native = isTauri();
   const t = useMemo(() => getDownloadMessages(language), [language]);
   const labels = useMemo(() => downloadLabels(language), [language]);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [batchOpen, setBatchOpen] = useState(false);
   const downloads = useDownloadQueue({ queue, setQueue, downloading });
   const changeFilter = downloads.changeFilter;
   const onEnqueued = useCallback(() => changeFilter("all"), [changeFilter]);
@@ -42,14 +45,15 @@ export function DownloadPage({ language, active, queue, setQueue, downloading, o
             error={composer.linkError === "queueFull" ? labels.queueFull : composer.linkError && t[composer.linkError]}
             canPaste={native || Boolean(navigator.clipboard?.readText)} mode={composer.mode} quality={composer.quality}
             format={composer.format} onLinkChange={composer.changeLink} onSubmit={composer.addLink} onPaste={composer.pasteLink}
-            onBatch={() => setBatchOpen(true)} onModeChange={composer.setMode} onQualityChange={composer.changeQuality}
+            onModeChange={composer.setMode} onQualityChange={composer.changeQuality}
             onFormatChange={composer.mode === "video" ? composer.setVideoFormat : composer.setAudioFormat} />
           <DownloadQueue t={t} labels={labels} counts={downloads.counts} filter={downloads.filter}
             selecting={downloads.selecting} selectable={downloads.selectable} selectedIds={downloads.visibleSelectedIds}
             hasTasks={queue.length > 0} native={native}
             onAddTask={() => document.getElementById("download-link")?.focus()} onShowAll={() => changeFilter("all")}
             onFilter={changeFilter} onToggleSelection={downloads.toggleSelection}
-            onSelectAll={downloads.selectAll} onRemoveSelected={() => downloads.removeTasks(downloads.visibleSelectedIds)}>
+            onSelectAll={downloads.selectAll} onRemoveSelected={() => downloads.removeTasks(downloads.visibleSelectedIds)}
+            onApplyQuality={(quality) => downloads.changeQualityForTasks(downloads.visibleSelectedIds, quality)}>
             {downloads.visibleTasks.map((task) => (
               <TaskCard key={task.id} task={task} t={t} labels={labels} native={native}
                 selecting={downloads.selecting} selected={downloads.selectedIds.has(task.id)}
@@ -87,13 +91,20 @@ export function DownloadPage({ language, active, queue, setQueue, downloading, o
               {downloading ? t.running : t.start}
               {!downloading && downloads.runnable > 0 && <span className="rounded bg-primary-foreground/10 px-1.5 text-xs tabular-nums">{downloads.runnable}</span>}
             </Button>
+            {downloading && <Button type="button" variant="outline" className="h-9" disabled={pausing}
+              onClick={() => void onPauseDownloads()}>
+              <Pause aria-hidden="true" />{t.pauseAll}
+            </Button>}
           </div>
           {downloads.directoryError && <p role="alert" className="mt-1 text-xs text-destructive">{labels.directory.failed}</p>}
         </div>
       </footer>
-      <BatchLinksDialog open={active && batchOpen} onOpenChange={setBatchOpen} t={t} queue={queue}
-        queueFull={labels.queueFull} onAdd={composer.enqueue} />
+      <PlaylistDialog open={active && composer.playlistOpen} onOpenChange={composer.setPlaylistOpen} t={t}
+        preview={composer.playlist} loading={composer.playlistLoading} loadingMore={composer.playlistLoadingMore}
+        error={composer.playlistError} resetKey={composer.playlistKey}
+        onAdd={composer.addPlaylistEntries} onLoadMore={composer.loadMorePlaylist} onRetry={composer.retryPlaylist} />
       <DownloadSettings language={language} open={active && settingsOpen} onOpenChange={setSettingsOpen}
+        speedLimitMb={speedLimitMb} onSpeedLimitChange={onSpeedLimitChange}
         onSaved={downloads.invalidatePreviews} />
     </main>
   );
