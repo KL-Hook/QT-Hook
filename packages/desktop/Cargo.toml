@@ -1,0 +1,43 @@
+[package]
+name = "desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "qt-hook"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gio.workspace = true
+glib.workspace = true
+webkit2gtk.workspace = true
+
+[dependencies]
+webbrowser.workspace = true
+tempfile.workspace = true
+qt-hook-dashboard.workspace = true
+qt-hook-download.workspace = true
+qt-hook-core.workspace = true
+qt-hook-monitor.workspace = true
+qt-hook-usage.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+anyhow.workspace = true
+dirs.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["fs", "macros", "process", "net", "io-util"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+dioxus = { workspace = true, features = ["router"] }
+image.workspace = true
+ui.workspace = true
+
+[features]
+default = ["desktop"]
+desktop = ["dioxus/desktop"]
+
+[lints]
+workspace = true

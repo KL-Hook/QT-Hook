@@ -1,0 +1,8 @@
+[bundle]
+identifier = "app.qthook.desktop"
+publisher = "QT-Hook"
+icon = ["assets/icon.png"]
+short_description = "QT-Hook Desktop"
+
+[bundle.deb]
+depends = ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libayatana-appindicator3-1"]

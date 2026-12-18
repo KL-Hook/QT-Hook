@@ -1,0 +1,11 @@
+[package]
+name = "qt-hook-monitor"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+sysinfo = { workspace = true, features = ["disk", "network"] }
+
+[lints]
+workspace = true

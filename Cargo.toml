@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = ["packages/dashboard", "packages/core", "packages/download", "packages/desktop", "packages/monitor", "packages/usage", "packages/ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+qt-hook-dashboard = { path = "packages/dashboard" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+semver = "1"
+webbrowser = "1"
+base64 = "0.22"
+gdk-pixbuf = "0.18"
+chrono = "0.4"
+futures-util = "0.3"
+sha2 = "0.10"
+url = "2"
+qt-hook-download = { path = "packages/download" }
+qt-hook-usage = { path = "packages/usage" }
+qt-hook-monitor = { path = "packages/monitor" }
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+qt-hook-core = { path = "packages/core" }
+thiserror = "2"
+anyhow = "1"
+dirs = "6"
+rfd = "0.17.2"
+gio = "0.18"
+glib = "0.18"
+webkit2gtk = { version = "2.0.1", features = ["v2_16"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["time"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+dioxus = "0.7.10"
+image = { version = "0.25", default-features = false, features = ["png"] }
+ui = { path = "packages/ui" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+await_holding_invalid_type = "deny"
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"

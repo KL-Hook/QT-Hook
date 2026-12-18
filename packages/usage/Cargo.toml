@@ -1,0 +1,20 @@
+[package]
+name = "qt-hook-usage"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gdk-pixbuf.workspace = true
+sysinfo.workspace = true
+
+[dependencies]
+base64.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,5 @@
+await-holding-invalid-types = [
+  { path = "generational_box::GenerationalRef", reason = "异步等待前应释放读取借用" },
+  { path = "generational_box::GenerationalRefMut", reason = "异步等待前应释放写入借用" },
+  { path = "dioxus_signals::WriteLock", reason = "异步等待前应释放信号写锁" },
+]
