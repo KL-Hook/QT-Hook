@@ -24,6 +24,9 @@ pub const SUPPORTED: bool = cfg!(any(
     target_os = "macos"
 ));
 
+mod web_icon;
+pub use web_icon::web_icon;
+
 pub fn icon_url(id: &str) -> Option<String> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let png = detect::icon(id)?;

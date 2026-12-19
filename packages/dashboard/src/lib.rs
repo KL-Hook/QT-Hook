@@ -31,6 +31,73 @@ mod tests {
     }
 
     #[test]
+    fn uploads_only_unique_requested_report_icons() -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = std::thread::spawn(move || -> std::io::Result<()> {
+            for n in 0..=4 {
+                let (mut socket, _) = listener.accept()?;
+                let mut reader = BufReader::new(&socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert!(reader.read_line(&mut headers)? > 0);
+                }
+                if n == 0 {
+                    let missing: Vec<_> = [9, 1, 1, 2, 3, 4, 5].map(|i| format!("{i:064x}")).into();
+                    write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
+                        json!({"missingIcons":missing})
+                    )?;
+                    continue;
+                }
+                let headers = headers.to_ascii_lowercase();
+                assert!(headers.starts_with("post /api/dashboard/icon "));
+                assert!(headers.contains("authorization: bearer test-token"));
+                let len = headers
+                    .lines()
+                    .find_map(|s| s.strip_prefix("content-length: ")?.parse().ok())
+                    .unwrap_or_default();
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body)?;
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body)?,
+                    json!({"id":"dev","icon":format!("{n:064x}"),"data":"+/8="})
+                );
+                write!(socket, "HTTP/1.1 500 Error\r\nConnection: close\r\n\r\n")?;
+            }
+            Ok(())
+        });
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let saved = Saved {
+                    url,
+                    device: json!({"name":"mock"}),
+                    id: "dev".into(),
+                    token: "test-token".into(),
+                    interval: 5,
+                };
+                let Ok(mut session) = Session::restore(saved) else {
+                    panic!("restore")
+                };
+                let Ok(response) =
+                    post(&session.client, &session.url, "report", json!({}), None).await
+                else {
+                    panic!("report")
+                };
+                let icons = (1..=5)
+                    .map(|n| (format!("{n:064x}"), std::sync::Arc::from([251, 255])))
+                    .collect();
+                session.upload_missing(response, icons);
+                session.uploads.join_all().await;
+            });
+        server.join().map_err(|_| "mock server failed")??;
+        Ok(())
+    }
+
+    #[test]
     fn local_pair_report_and_remove() -> Result<(), Box<dyn std::error::Error>> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let url = format!("http://{}", listener.local_addr()?);
@@ -179,6 +246,26 @@ pub struct Session {
     device: Value,
     credentials: Credentials,
     interval: u64,
+    uploads: tokio::task::JoinSet<()>,
+}
+
+async fn response_json<T: serde::de::DeserializeOwned>(
+    mut response: reqwest::Response,
+) -> Result<T, Error> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Network)? {
+        if bytes.len() + chunk.len() > 16384 {
+            return Err(Error::InvalidResponse);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)
+}
+
+#[derive(Deserialize)]
+struct ReportReply {
+    #[serde(rename = "missingIcons", default)]
+    missing: Vec<String>,
 }
 
 async fn post(
@@ -232,7 +319,7 @@ impl Session {
             .await
             .map_err(|_| Error::Input)?;
         validate(device["name"].as_str().ok_or(Error::Input)?, interval)?;
-        let mut response = post(
+        let response = post(
             &client,
             &url,
             "pair",
@@ -240,15 +327,7 @@ impl Session {
             None,
         )
         .await?;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Network)? {
-            if bytes.len() + chunk.len() > 16384 {
-                return Err(Error::InvalidResponse);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        let credentials: Credentials =
-            serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)?;
+        let credentials: Credentials = response_json(response).await?;
         if credentials.id.trim().is_empty()
             || credentials.token.is_empty()
             || !credentials.token.bytes().all(|b| b.is_ascii_graphic())
@@ -261,6 +340,7 @@ impl Session {
             device,
             credentials,
             interval,
+            uploads: Default::default(),
         })
     }
     pub fn url(&self) -> &str {
@@ -317,6 +397,7 @@ impl Session {
                 token: saved.token,
             },
             interval: saved.interval,
+            uploads: Default::default(),
         })
     }
     pub fn configure(&mut self, name: &str, interval: u64) -> Result<(), Error> {
@@ -332,32 +413,63 @@ impl Session {
         self.interval = interval;
         Ok(())
     }
+    pub fn cancel_uploads(&mut self) {
+        self.uploads = Default::default();
+    }
+
     pub async fn report(
-        &self,
+        &mut self,
         point: Option<(i64, qt_hook_monitor::Metrics)>,
         usage: Option<qt_hook_usage::Usage>,
         include_device: bool,
     ) -> Result<(), Error> {
         let sample = point.map(|(time, metrics)| payload::sample(&metrics, time));
-        let apps = match usage {
-            Some(data) => tokio::task::spawn_blocking(move || payload::apps(&data))
+        self.cancel_uploads();
+        let (apps, icons) = match usage {
+            Some(data) => tokio::task::spawn_blocking(move || payload::shared(&data))
                 .await
                 .map_err(|_| Error::Input)?,
-            None => json!([]),
+            None => (json!([]), Default::default()),
         };
         let mut body = json!({"id":self.credentials.id,"intervalSeconds":self.interval,"sample":sample,"apps":apps});
         if include_device {
             body["device"] = self.device.clone();
         }
-        post(
+        let response = post(
             &self.client,
             &self.url,
             "report",
             body,
             Some(&self.credentials.token),
         )
-        .await
-        .map(|_| ())
+        .await?;
+        if !icons.is_empty() {
+            self.upload_missing(response, icons);
+        }
+        Ok(())
+    }
+
+    fn upload_missing(&mut self, response: reqwest::Response, mut icons: payload::Icons) {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let client = self.client.clone();
+        let url = self.url.clone();
+        let id = self.credentials.id.clone();
+        let token = self.credentials.token.clone();
+        // 响应体和补传都不占用采样周期；仅持有本轮实际上报的图标。
+        self.uploads.spawn(async move {
+            let Ok(reply) = response_json::<ReportReply>(response).await else {
+                return;
+            };
+            for (hash, bytes) in reply
+                .missing
+                .into_iter()
+                .filter_map(|hash| icons.remove(&hash).map(|bytes| (hash, bytes)))
+                .take(4)
+            {
+                let body = json!({"id":id,"icon":hash,"data":STANDARD.encode(bytes)});
+                let _ = post(&client, &url, "icon", body, Some(&token)).await;
+            }
+        });
     }
     pub async fn unpair(&self) -> Result<(), Error> {
         match post(

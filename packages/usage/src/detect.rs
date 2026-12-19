@@ -161,21 +161,86 @@ mod linux {
             .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_lowercase();
-        entries
-            .iter()
-            .find(|entry| entry.keys[..3].contains(&name))
-            .or_else(|| {
-                entries
-                    .iter()
-                    .filter(|entry| {
-                        let short = entry.keys[0].rsplit('.').next().unwrap_or_default();
-                        name.strip_suffix("-helper") == Some(short)
-                            || entry
-                                .keys
-                                .iter()
-                                .any(|key| !key.is_empty() && key == &binary)
-                    })
-                    .min_by_key(|entry| entry.name.len())
+        // 浏览器启动脚本与主程序名称不同。只认安装路径，避免把其他程序内置的 Chromium 算成 Chrome。
+        let browser = match exe.and_then(Path::to_str) {
+            Some("/opt/google/chrome/chrome") => Some("google-chrome"),
+            Some("/opt/google/chrome-beta/chrome") => Some("google-chrome-beta"),
+            Some("/opt/google/chrome-unstable/chrome") => Some("google-chrome-unstable"),
+            Some("/opt/microsoft/msedge/msedge") => Some("microsoft-edge"),
+            Some("/opt/brave.com/brave/brave") => Some("brave-browser"),
+            _ => None,
+        };
+        if let Some(id) = browser
+            && let Some(entry) = entries.iter().find(|entry| entry.id == id)
+        {
+            return Some(entry);
+        }
+        let probes = [name.as_str(), binary.as_str()].map(|s| if distinctive(s) { s } else { "" });
+        for exact in [true, false] {
+            let mut matches = entries.iter().filter(|entry| {
+                probes.iter().any(|probe| {
+                    if probe.is_empty() {
+                        return false;
+                    }
+                    if exact {
+                        return entry.keys.iter().any(|key| key == probe);
+                    }
+                    let short = entry.keys[0].rsplit('.').next().unwrap_or_default();
+                    entry
+                        .keys
+                        .iter()
+                        .map(String::as_str)
+                        .chain([short])
+                        .any(|key| {
+                            distinctive(key)
+                                && (key == *probe || prefix(key, probe) || prefix(probe, key))
+                        })
+                })
+            });
+            if let Some(first) = matches.next() {
+                return matches.next().is_none().then_some(first);
+            }
+        }
+        None
+    }
+
+    fn distinctive(value: &str) -> bool {
+        value.chars().take(3).count() == 3
+            && !matches!(
+                value,
+                "env"
+                    | "flatpak"
+                    | "snap"
+                    | "electron"
+                    | "java"
+                    | "javaw"
+                    | "node"
+                    | "nodejs"
+                    | "bash"
+                    | "dash"
+                    | "zsh"
+                    | "fish"
+                    | "ruby"
+                    | "perl"
+                    | "wine"
+                    | "wine64"
+                    | "mono"
+                    | "systemd"
+                    | "bwrap"
+                    | "helper"
+                    | "launcher"
+                    | "app"
+                    | "runtime"
+                    | "gjs"
+                    | "dotnet"
+            )
+            && !value.starts_with("python")
+    }
+
+    fn prefix(value: &str, stem: &str) -> bool {
+        stem.chars().take(4).count() == 4
+            && value.strip_prefix(stem).is_some_and(|tail| {
+                tail.starts_with(['-', '_', '.', ' ']) || (stem.len() == 15 && !tail.is_empty())
             })
     }
 
@@ -187,45 +252,163 @@ mod linux {
         } else {
             &entry.icon
         };
-        let path = Path::new(name);
-        if path.is_absolute() {
-            return png(path);
-        }
-        if name.contains('/') {
-            return None;
-        }
         let mut roots = Vec::new();
+        let mut flatpak = vec![std::path::PathBuf::from("/var/lib/flatpak")];
         if let Some(home) = std::env::home_dir() {
-            roots.push(home.join(".local/share"));
-            roots.push(home.join(".local/share/flatpak/exports/share"));
+            roots.push(home.join(".icons"));
+            roots.push(home.join(".local/share/icons"));
+            roots.push(home.join(".local/share/pixmaps"));
+            flatpak.insert(0, home.join(".local/share/flatpak"));
         }
+        roots.extend(flatpak.iter().map(|p| p.join("exports/share/icons")));
         roots.extend(
             [
-                "/usr/local/share",
-                "/usr/share",
-                "/var/lib/flatpak/exports/share",
+                "/usr/local/share/icons",
+                "/usr/share/icons",
+                "/usr/local/share/pixmaps",
+                "/usr/share/pixmaps",
+                "/var/lib/snapd/desktop/icons",
             ]
             .map(std::path::PathBuf::from),
         );
-        for root in roots {
-            for dir in [
-                "icons/hicolor/64x64/apps",
-                "icons/hicolor/48x48/apps",
-                "icons/hicolor/scalable/apps",
-                "icons/hicolor/128x128/apps",
-                "icons/hicolor/256x256/apps",
-                "icons/hicolor/32x32/apps",
-                "icons/Adwaita/scalable/apps",
-                "pixmaps",
-            ] {
-                for suffix in [".png", ".svg", ".xpm", ""] {
-                    if let Some(bytes) = png(&root.join(dir).join(format!("{name}{suffix}"))) {
-                        return Some(bytes);
+        resolve_icon(name, &roots, &flatpak)
+    }
+
+    fn icon_themes(roots: &[std::path::PathBuf]) -> Vec<String> {
+        use gdk_pixbuf::gio::{Settings, SettingsSchemaSource, prelude::SettingsExt};
+        let mut themes = Vec::new();
+        if let Some(schema) = SettingsSchemaSource::default()
+            .and_then(|source| source.lookup("org.gnome.desktop.interface", true))
+            .filter(|schema| schema.has_key("icon-theme"))
+        {
+            let settings =
+                Settings::new_full(&schema, None::<&gdk_pixbuf::gio::SettingsBackend>, None);
+            add_theme(&settings.string("icon-theme"), roots, &mut themes);
+        }
+        for fallback in [
+            "hicolor",
+            "Yaru",
+            "Adwaita",
+            "breeze",
+            "Breeze",
+            "Papirus",
+            "Papirus-Dark",
+            "breeze-dark",
+        ] {
+            if !themes.iter().any(|t| t == fallback) {
+                themes.push(fallback.to_owned());
+            }
+        }
+        themes
+    }
+
+    // 深色主题经常只覆盖少量图标，其他图标沿 Inherits 顺序查找。
+    fn add_theme(name: &str, roots: &[std::path::PathBuf], themes: &mut Vec<String>) {
+        if themes.len() >= 16
+            || Path::new(name).file_name().and_then(|n| n.to_str()) != Some(name)
+            || themes.iter().any(|t| t == name)
+        {
+            return;
+        }
+        themes.push(name.to_owned());
+        if let Some(index) = roots
+            .iter()
+            .find_map(|root| fs::read_to_string(root.join(name).join("index.theme")).ok())
+            && let Some(parents) = index
+                .lines()
+                .find_map(|line| line.strip_prefix("Inherits="))
+        {
+            for parent in parents.split([',', ';']) {
+                add_theme(parent.trim(), roots, themes);
+            }
+        }
+    }
+
+    fn resolve_icon(
+        name: &str,
+        roots: &[std::path::PathBuf],
+        flatpak: &[std::path::PathBuf],
+    ) -> Option<Vec<u8>> {
+        let load = |path: &Path| {
+            let real = path.canonicalize().ok()?;
+            let exported = flatpak.iter().any(|base| {
+                real.strip_prefix(base.join("app")).is_ok_and(|relative| {
+                    let mut components = relative.components();
+                    components.nth(3);
+                    let rest = components.as_path();
+                    rest.starts_with("export/share/icons") || rest.starts_with("files/share/icons")
+                })
+            });
+            if exported || roots.iter().any(|root| real.starts_with(root)) {
+                png(&real)
+            } else {
+                None
+            }
+        };
+        let path = Path::new(name);
+        if path.is_absolute() {
+            if path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+                || !(roots.iter().any(|r| path.starts_with(r))
+                    || path.starts_with("/opt")
+                    || path.starts_with("/snap"))
+            {
+                return None;
+            }
+            // 部分发行包用绝对路径指向安装目录中的图标，如腾讯会议和 Snap 应用中心。
+            if path.starts_with("/opt") || path.starts_with("/snap") {
+                use std::os::unix::fs::MetadataExt;
+                let real = path.canonicalize().ok()?;
+                let meta = real.metadata().ok()?;
+                if (real.starts_with("/opt") || real.starts_with("/snap"))
+                    && meta.uid() == 0
+                    && meta.mode() & 0o022 == 0
+                {
+                    return png(&real);
+                }
+                return None;
+            }
+            return load(path);
+        }
+        if path.file_name()?.to_str()? != name {
+            return None;
+        }
+        let find = |dir: &Path| {
+            if !dir.is_dir() {
+                return None;
+            }
+            [".png", ".svg", ".xpm", ""]
+                .into_iter()
+                .find_map(|suffix| load(&dir.join(format!("{name}{suffix}"))))
+        };
+        for theme in icon_themes(roots) {
+            for root in roots {
+                let dir = root.join(&theme);
+                if !dir.is_dir() {
+                    continue;
+                }
+                for size in [
+                    "64", "72", "96", "128", "scalable", "48", "256", "512", "32", "24", "22", "16",
+                ] {
+                    let sized = if size == "scalable" {
+                        size.to_owned()
+                    } else {
+                        format!("{size}x{size}")
+                    };
+                    for sub in [
+                        format!("{sized}/apps"),
+                        format!("apps/{size}"),
+                        format!("{size}/apps"),
+                    ] {
+                        if let Some(bytes) = find(&dir.join(sub)) {
+                            return Some(bytes);
+                        }
                     }
                 }
             }
         }
-        None
+        roots.iter().find_map(|root| find(root))
     }
 
     fn png(path: &Path) -> Option<Vec<u8>> {
@@ -245,6 +428,34 @@ mod linux {
     #[cfg(test)]
     mod tests {
         #[test]
+        fn browser_launcher_is_distinct_from_embedded_chromium() -> anyhow::Result<()> {
+            let entries = [parse("google-chrome", "[Desktop Entry]\nType=Application\nName=Google Chrome\nExec=/usr/bin/google-chrome-stable %U\nStartupWMClass=google-chrome").ok_or_else(|| anyhow::anyhow!("无法解析 Chrome 启动项"))?];
+            let detect = |path| {
+                identify(&entries, "chrome", Some(Path::new(path))).map(|entry| entry.id.as_str())
+            };
+            assert_eq!(detect("/opt/google/chrome/chrome"), Some("google-chrome"));
+            assert_eq!(detect("/opt/editor/chrome"), None);
+            Ok(())
+        }
+
+        #[test]
+        fn follows_theme_inheritance_before_hicolor() -> anyhow::Result<()> {
+            let dir = tempfile::tempdir()?;
+            let roots = [dir.path().to_owned()];
+            for (theme, parents) in [("Yaru-dark", "Yaru,hicolor"), ("Yaru", "Yaru-dark")] {
+                fs::create_dir(dir.path().join(theme))?;
+                fs::write(
+                    dir.path().join(theme).join("index.theme"),
+                    format!("Inherits={parents}"),
+                )?;
+            }
+            let mut themes = Vec::new();
+            add_theme("Yaru-dark", &roots, &mut themes);
+            assert_eq!(themes, ["Yaru-dark", "Yaru", "hicolor"]);
+            Ok(())
+        }
+
+        #[test]
         fn converts_local_icon() -> anyhow::Result<()> {
             let entry = parse("test", &format!("{APP}Icon=test-icon\n")).context("无效图标")?;
             assert_eq!(entry.icon, "test-icon");
@@ -254,7 +465,18 @@ mod linux {
                 &file,
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle cx="5" cy="5" r="5"/></svg>"#,
             )?;
-            assert!(png(&file).is_some_and(|p| p.starts_with(b"\x89PNG")));
+            let roots = [dir.path().join("icons")];
+            for theme in ["Yaru/64x64/apps", "breeze/apps/48", "Papirus/64x64/apps"] {
+                let folder = roots[0].join(theme);
+                fs::create_dir_all(&folder)?;
+                let name = theme.split('/').next().context("缺少主题")?;
+                fs::copy(&file, folder.join(format!("{name}.svg")))?;
+                assert!(resolve_icon(name, &roots, &[]).is_some());
+            }
+            std::os::unix::fs::symlink(&file, roots[0].join("escape.svg"))?;
+            for bad in ["escape", "../icon.svg", file.to_str().context("路径错误")?] {
+                assert!(resolve_icon(bad, &roots, &[]).is_none());
+            }
             Ok(())
         }
         use super::*;
@@ -280,6 +502,25 @@ mod linux {
             for field in ["Hidden=true", "NoDisplay=true", "Type=Link", "Exec="] {
                 assert!(parse("editor", &format!("{APP}{field}")).is_none());
             }
+        }
+
+        #[test]
+        fn fuzzy_requires_unique_distinctive_name() -> anyhow::Result<()> {
+            let app = |id| parse(id, APP).context("无效测试条目");
+            let entries = [
+                app("org.example.Writer")?,
+                app("writer-pro")?,
+                app("python3")?,
+            ];
+            assert_eq!(
+                identify(&entries, "writer-pro", None).map(|e| e.id.as_str()),
+                Some("writer-pro")
+            );
+            assert!(identify(&entries[..1], "writer-beta", None).is_some());
+            for name in ["writer", "edit-bin", "python3", "wri", "writerly"] {
+                assert!(identify(&entries, name, None).is_none());
+            }
+            Ok(())
         }
 
         #[test]

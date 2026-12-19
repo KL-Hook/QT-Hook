@@ -539,6 +539,9 @@ pub(super) fn MonitorPage() -> Element {
                                     }
                                     Toggle {label:upload_share,checked:draft_sharing(),disabled:saving() || dash_busy,change:move |value| draft_sharing.set(value)}
                                 }
+                                if draft_sharing() {
+                                    small {class:"setting-status", {l.text("启用应用统计后，会同步未排除的应用使用时长和图标缩略图。", "With usage tracking on, usage times and icon thumbnails are shared for non-excluded apps.")}}
+                                }
                                 if draft_sharing() || paired {
                                     div {class:"share-fields",
                                         label {{url_label}

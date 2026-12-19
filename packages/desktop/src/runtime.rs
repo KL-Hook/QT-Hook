@@ -172,6 +172,8 @@ mod tests {
         };
         assert_eq!(runtime.initial_size(), WindowSize::default());
         WindowSize::MIN.save(&runtime.window_path)?;
+        assert_eq!(runtime.initial_size(), WindowSize::default());
+        runtime.settings.remember_window_size = true;
         assert_eq!(runtime.initial_size(), WindowSize::MIN);
         runtime.settings.remember_window_size = false;
         assert_eq!(runtime.initial_size(), WindowSize::default());

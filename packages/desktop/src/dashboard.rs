@@ -4,14 +4,14 @@ use futures_util::StreamExt;
 use qt_hook_core::Language;
 use qt_hook_dashboard::{Error, Saved, Session};
 use serde::{Deserialize, Serialize};
-use std::{
-    path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64},
-    },
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
+
+#[derive(Clone, Copy, Default)]
+struct Sources {
+    running: bool,
+    tracking: bool,
+    interval_ms: u64,
+}
 use tokio::time::{Instant, sleep_until};
 
 pub(super) enum Command {
@@ -175,12 +175,11 @@ pub(super) fn use_dashboard(interval: Option<u8>, usage: bool) {
         let path = path.clone();
         move || load_dashboard(&path)
     });
+    let mut sources = use_signal(Sources::default);
     let worker = use_coroutine(move |mut rx: UnboundedReceiver<Command>| {
         let path = path.clone();
         let saved = saved.clone();
         async move {
-            let active_flag = Arc::new(AtomicBool::new(false));
-            let interval_flag = Arc::new(AtomicU64::new(0));
             let mut session = saved.session.and_then(|saved| Session::restore(saved).ok());
             let mut status = State {
                 local_available: local_available(),
@@ -192,21 +191,11 @@ pub(super) fn use_dashboard(interval: Option<u8>, usage: bool) {
                 status.interval = restored.interval();
                 status.enabled = saved.sharing_enabled;
             }
-            let mut active = false;
-            let mut track = false;
             let mut full = true;
             let mut deadline = Instant::now();
             let mut local = None;
             if saved.local_enabled && status.local_available {
-                status.local_enabled = set_local(
-                    &mut local,
-                    true,
-                    feed,
-                    apps,
-                    active_flag.clone(),
-                    interval_flag.clone(),
-                )
-                .await;
+                status.local_enabled = set_local(&mut local, true, feed, apps, sources).await;
             }
             status.phase = if status.enabled {
                 Phase::Waiting
@@ -216,7 +205,12 @@ pub(super) fn use_dashboard(interval: Option<u8>, usage: bool) {
             state.set(status.clone());
             loop {
                 // 配置变更优先于在途上报，停止共享无需等到请求超时。
-                let command = if let Some(s) = session.as_ref().filter(|_| status.enabled) {
+                let Sources {
+                    running: active,
+                    tracking: track,
+                    ..
+                } = *sources.peek();
+                let command = if let Some(s) = session.as_mut().filter(|_| status.enabled) {
                     tokio::select! {
                         biased;
                         command=rx.next()=>command,
@@ -250,6 +244,9 @@ pub(super) fn use_dashboard(interval: Option<u8>, usage: bool) {
                     rx.next().await
                 };
                 let Some(command) = command else { break };
+                if let Some(s) = &mut session {
+                    s.cancel_uploads();
+                }
                 let settings_changed = !matches!(command, Command::Sources(..));
                 if settings_changed {
                     status.error = None;
@@ -257,10 +254,11 @@ pub(super) fn use_dashboard(interval: Option<u8>, usage: bool) {
                 }
                 match command {
                     Command::Sources(on, enabled, ms) => {
-                        active = on;
-                        active_flag.store(on, std::sync::atomic::Ordering::Relaxed);
-                        interval_flag.store(ms, std::sync::atomic::Ordering::Relaxed);
-                        track = enabled;
+                        sources.set(Sources {
+                            running: on,
+                            tracking: enabled,
+                            interval_ms: ms,
+                        });
                     }
                     Command::Pair(url, name, code, n) if session.is_none() => {
                         match Session::pair(&url, &name, &code, n).await {
@@ -305,15 +303,7 @@ pub(super) fn use_dashboard(interval: Option<u8>, usage: bool) {
                         }
                     }
                     Command::Local(on) => {
-                        status.local_enabled = set_local(
-                            &mut local,
-                            on,
-                            feed,
-                            apps,
-                            active_flag.clone(),
-                            interval_flag.clone(),
-                        )
-                        .await;
+                        status.local_enabled = set_local(&mut local, on, feed, apps, sources).await;
                     }
                 }
                 full = true;
@@ -347,8 +337,7 @@ async fn set_local(
     enabled: bool,
     feed: Signal<Feed>,
     apps: Signal<View>,
-    active: Arc<AtomicBool>,
-    interval_ms: Arc<AtomicU64>,
+    sources: Signal<Sources>,
 ) -> bool {
     #[cfg(all(debug_assertions, unix))]
     {
@@ -369,13 +358,13 @@ async fn set_local(
         };
         *slot = Some(spawn(async move {
             let _socket = socket;
-            serve_local(listener, feed, apps, active, interval_ms).await;
+            serve_local(listener, feed, apps, sources).await;
         }));
         true
     }
     #[cfg(not(all(debug_assertions, unix)))]
     {
-        let _ = (slot, enabled, feed, apps, active, interval_ms);
+        let _ = (slot, enabled, feed, apps, sources);
         false
     }
 }
@@ -415,36 +404,79 @@ fn bind_local(dir: &std::path::Path) -> std::io::Result<(tokio::net::UnixListene
 }
 
 #[cfg(all(debug_assertions, unix))]
+enum LocalRequest {
+    Window(u64, u64),
+    Icon(String),
+}
+
+#[cfg(all(debug_assertions, unix))]
+async fn read_request(stream: &mut tokio::net::UnixStream) -> std::io::Result<LocalRequest> {
+    use tokio::io::AsyncReadExt;
+    let window = stream.read_u64_le().await?;
+    let after = stream.read_u64_le().await?;
+    if window != u64::MAX {
+        return Ok(LocalRequest::Window(window, after));
+    }
+    if after != 0 {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut hash = [0; 64];
+    stream.read_exact(&mut hash).await?;
+    if !hash.iter().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f')) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(LocalRequest::Icon(
+        String::from_utf8_lossy(&hash).into_owned(),
+    ))
+}
+
+#[cfg(all(debug_assertions, unix))]
 async fn serve_local(
     listener: tokio::net::UnixListener,
     feed: Signal<Feed>,
     apps: Signal<View>,
-    active: Arc<AtomicBool>,
-    interval_ms: Arc<AtomicU64>,
+    sources: Signal<Sources>,
 ) {
-    use std::sync::atomic::Ordering;
-    use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt},
-        time::timeout,
-    };
+    use tokio::{io::AsyncWriteExt, time::timeout};
     loop {
         let Ok((mut stream, _)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(200)).await;
             continue;
         };
-        let request = async {
-            Ok::<_, std::io::Error>((stream.read_u64_le().await?, stream.read_u64_le().await?))
-        };
-        let Ok(Ok((window, after))) = timeout(Duration::from_secs(1), request).await else {
+        let Ok(Ok(request)) = timeout(Duration::from_secs(1), read_request(&mut stream)).await
+        else {
             continue;
         };
-        let body = {
-            let running = active.load(Ordering::Relaxed);
-            let interval = interval_ms.load(Ordering::Relaxed);
+        let Sources {
+            running,
+            tracking,
+            interval_ms: interval,
+        } = *sources.peek();
+        let sharing = tracking && !apps.peek().failed;
+        let usage = sharing.then(|| apps.peek().data.clone());
+        let (window, after) = match request {
+            LocalRequest::Window(window, after) => (window, after),
+            LocalRequest::Icon(hash) => {
+                let Some(usage) = usage else { continue };
+                if let Ok(Some(bytes)) = tokio::task::spawn_blocking(move || {
+                    qt_hook_dashboard::payload::icon(&usage, &hash)
+                })
+                .await
+                    && sources.peek().tracking
+                    && !apps.peek().failed
+                {
+                    let _ = timeout(Duration::from_secs(5), stream.write_all(&bytes)).await;
+                }
+                continue;
+            }
+        };
+        let samples = {
             let now = chrono::Utc::now().timestamp_millis();
             let feed_state = feed.peek();
-            let (reset, samples) = feed_state.samples(window, after, now);
-            let app_view = apps.peek();
+            feed_state.samples(window, after, now)
+        };
+        let body = tokio::task::spawn_blocking(move || {
+            let (reset, samples) = samples;
             let mut body = serde_json::Map::new();
             if after == 0 {
                 body.insert("device".into(), qt_hook_dashboard::payload::device(""));
@@ -453,16 +485,15 @@ async fn serve_local(
             body.insert("reset".into(), serde_json::json!(reset));
             body.insert("intervalMs".into(), serde_json::json!(interval));
             body.insert("samples".into(), serde_json::Value::Array(samples));
-            if !app_view.failed {
-                body.insert(
-                    "apps".into(),
-                    qt_hook_dashboard::payload::apps(&app_view.data),
-                );
+            if let Some(data) = usage {
+                body.insert("apps".into(), qt_hook_dashboard::payload::apps(&data));
             }
-            serde_json::to_vec(&serde_json::Value::Object(body)).ok()
-        };
-        if let Some(body) = body {
-            tokio::task::yield_now().await;
+            serde_json::to_vec(&serde_json::Value::Object(body))
+        })
+        .await;
+        if let Ok(Ok(body)) = body
+            && (!sharing || (sources.peek().tracking && !apps.peek().failed))
+        {
             let _ = timeout(Duration::from_secs(5), stream.write_all(&body)).await;
         }
     }
@@ -471,6 +502,34 @@ async fn serve_local(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(debug_assertions, unix))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn local_icon_protocol() -> std::io::Result<()> {
+        use tokio::{io::AsyncWriteExt, net::UnixStream};
+        for (window, after, hash) in [
+            (5000, 7, ""),
+            (u64::MAX, 0, "ab"),
+            (u64::MAX, 1, "ab"),
+            (u64::MAX, 0, "AF"),
+            (u64::MAX, 0, "0"),
+        ] {
+            let (mut client, mut server) = UnixStream::pair()?;
+            client.write_u64_le(window).await?;
+            client.write_u64_le(after).await?;
+            client.write_all(hash.repeat(32).as_bytes()).await?;
+            client.shutdown().await?;
+            match read_request(&mut server).await {
+                Ok(LocalRequest::Window(w, a)) => assert_eq!((w, a), (5000, 7)),
+                Ok(LocalRequest::Icon(h)) => {
+                    assert_eq!(after, 0);
+                    assert_eq!(h, "ab".repeat(32));
+                }
+                Err(_) => assert!(after == 1 || matches!(hash, "AF" | "0")),
+            }
+        }
+        Ok(())
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn forbidden_retains_pairing_and_disables_sharing() -> std::io::Result<()> {

@@ -76,7 +76,7 @@ impl Default for Settings {
             language: Language::Zh,
             close_to_tray: true,
             show_tray: true,
-            remember_window_size: true,
+            remember_window_size: false,
             always_on_top: false,
             check_updates_on_start: false,
             start_minimized: false,
@@ -233,7 +233,7 @@ mod tests {
         s.proxy = proxy::Proxy::Direct;
         s.show_tray = false;
         s.start_minimized = true;
-        s.remember_window_size = false;
+        s.remember_window_size = true;
         s.save(&path)?;
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&fs::read(&path)?)?["version"],

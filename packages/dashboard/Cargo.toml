@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 qt-hook-monitor.workspace = true
 qt-hook-usage.workspace = true
 chrono.workspace = true

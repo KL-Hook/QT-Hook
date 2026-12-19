@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use chrono::{Days, Local, NaiveDate};
 use qt_hook_monitor::Metrics;
@@ -94,11 +94,25 @@ pub fn sample(metrics: &Metrics, time: i64) -> Value {
     })
 }
 
+pub(crate) type Icons = BTreeMap<String, Arc<[u8]>>;
+
 pub fn apps(usage: &Usage) -> Value {
-    apps_on(usage, Local::now().date_naive())
+    shared(usage).0
 }
 
-fn apps_on(usage: &Usage, today: NaiveDate) -> Value {
+pub fn icon(usage: &Usage, hash: &str) -> Option<Arc<[u8]>> {
+    shared(usage).1.remove(hash)
+}
+
+pub(crate) fn shared(usage: &Usage) -> (Value, Icons) {
+    apps_on(usage, Local::now().date_naive(), qt_hook_usage::web_icon)
+}
+
+fn apps_on(
+    usage: &Usage,
+    today: NaiveDate,
+    mut lookup: impl FnMut(&str) -> Option<(String, Arc<[u8]>)>,
+) -> (Value, Icons) {
     let mut totals = BTreeMap::<&str, [u64; 3]>::new();
     for id in usage.running.keys() {
         totals.entry(id).or_default();
@@ -127,6 +141,7 @@ fn apps_on(usage: &Usage, today: NaiveDate) -> Value {
         {
             continue;
         }
+        let original = id;
         let id = label(id, 128);
         if id.is_empty() {
             continue;
@@ -135,19 +150,26 @@ fn apps_on(usage: &Usage, today: NaiveDate) -> Value {
         if name.is_empty() {
             name.clone_from(&id);
         }
-        items.push((id, name, sums, running.is_some()));
+        items.push((id, name, sums, running.is_some(), original));
     }
     items.sort_by(|a, b| b.2[2].cmp(&a.2[2]).then_with(|| a.1.cmp(&b.1)));
-    items
+    let mut icons = Icons::new();
+    let apps = items
         .into_iter()
         .take(50)
-        .map(|(id, name, [today, week, month], running)| {
-            json!({
+        .map(|(id, name, [today, week, month], running, original)| {
+            let mut app = json!({
                 "id": id, "name": name, "running": running,
                 "todaySeconds": today, "weekSeconds": week, "monthSeconds": month,
-            })
+            });
+            if let Some((hash, bytes)) = lookup(original) {
+                app["icon"] = json!(hash);
+                icons.insert(hash, bytes);
+            }
+            app
         })
-        .collect()
+        .collect();
+    (apps, icons)
 }
 
 #[cfg(test)]
@@ -241,7 +263,11 @@ mod tests {
         usage.running.insert("b".into(), "Renamed".into());
         usage.running.insert("c".into(), "New".into());
         assert_eq!(
-            apps_on(&usage, today),
+            apps_on(&usage, today, |id| {
+                assert_ne!(id, "b");
+                None
+            })
+            .0,
             json!([
                 {"id":"a", "name":"a", "todaySeconds":10, "weekSeconds":20,
                  "monthSeconds":40, "running":false},
@@ -265,7 +291,15 @@ mod tests {
             .store
             .days
             .insert(day.to_string(), [(id, u64::MAX)].into());
-        let value = apps_on(&usage, day);
+        let hash = "a".repeat(64);
+        let (value, icons) = apps_on(&usage, day, |id| {
+            assert!(!matches!(id, "app49" | "app50"));
+            (id.len() == 150).then(|| (hash.clone(), Arc::from(&b"webp"[..])))
+        });
+        assert_eq!(icons.len(), 1);
+        assert_eq!(&*icons[&hash], b"webp");
+        assert_eq!(value[0]["icon"], hash);
+        assert!(value[1].get("icon").is_none());
         assert_eq!(value.as_array().map(Vec::len), Some(50));
         assert_eq!(value[0]["id"], "x".repeat(128));
         assert_eq!(value[0]["name"], "a𠀀".repeat(42) + "a");

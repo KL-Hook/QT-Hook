@@ -3625,6 +3625,7 @@ dependencies = [
 name = "qt-hook-dashboard"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "qt-hook-monitor",
  "qt-hook-usage",
@@ -3667,8 +3668,10 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "gdk-pixbuf",
+ "image",
  "serde",
  "serde_json",
+ "sha2",
  "sysinfo",
  "tempfile",
 ]
