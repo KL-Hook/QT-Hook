@@ -1,0 +1,22 @@
+[package]
+name = "qt-hook-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+dirs.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util"] }
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sys-locale.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

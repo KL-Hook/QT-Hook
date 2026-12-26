@@ -1,0 +1,82 @@
+@import url('/public/assets/main.css');
+.download .job-controls{display:flex;justify-content:flex-end;flex-wrap:wrap;max-width:40%;gap:2px}
+.download .job-controls button{display:grid;place-items:center;inline-size:30px;block-size:30px;padding:0}
+.download{padding-inline:12px}
+.download footer{margin-inline:-12px;padding-inline:12px}
+.download .job-list{min-height:0;margin-inline:-6px;padding-inline:2px}
+.download .job > input[type=checkbox],.download .entry > input[type=checkbox]{width:auto;flex:none;margin:0}
+.download .job-title{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.download-dialog{max-height:calc(100dvh - 32px);overflow:auto}
+.download-options{display:grid}
+.download dialog.download-settings .dialog-fields{gap:10px 16px;padding:12px 20px}
+.download-settings .dialog-fields+.dialog-fields{border-top:1px solid var(--border)}
+.download-settings .dialog-fields:first-child{grid-template-columns:minmax(0,1fr) minmax(9rem,.45fr)}
+.download-settings .dialog-fields > strong{font-size:14px;line-height:1.4}
+.download-settings .dialog-fields label{line-height:1.4}
+.download-settings .dialog-fields > [role=alert]{grid-column:1/-1;margin:0}
+.download-settings .settings-submit{display:flex;justify-content:flex-end}
+.download-settings .playlist-head{position:sticky;top:0;z-index:1;background:var(--rail);padding:10px 20px}
+@media(max-width:440px){.download-settings .dialog-fields:first-child{grid-template-columns:minmax(0,1fr)}}
+.playlist-selection{padding:8px 0;color:var(--text);font-size:13px}
+.playlist-selection ul{margin:4px 0 0;padding-inline-start:20px;max-height:5em;overflow:auto}
+.playlist-entries .entry:has(input:checked) .entry-title{color:var(--accent);font-weight:600}
+@media (max-width:650px){.download .job{gap:6px;padding:8px}.download footer{gap:4px}.download footer button{padding-inline:7px}.download .job-controls{max-width:35%}}
+.dependencies{display:grid;gap:16px;margin:-4px -8px 0}
+.dependencies section{min-width:0;padding:16px;background:var(--rail);border:1px solid var(--line);border-radius:18px;font-size:14px}
+.dep-head,.dep-line{display:flex;align-items:center;gap:12px}
+.dep-head{padding-bottom:12px;border-bottom:1px solid var(--line)}
+.dep-logo{flex:none;width:44px;height:44px;padding:12px;color:white;background:#f45100;border-radius:14px}
+.dep-logo.media{background:#007c59}
+.dependencies h2{margin:0;font-size:16px;font-weight:600;color:var(--text)}
+.dep-line{flex-wrap:wrap;gap:4px 8px;min-width:0}
+.dep-info,.dep-progress{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.dep-chip,.dep-active{padding:0 8px;border-radius:20px;background:var(--hover);font-size:12px}
+.dep-active{background:var(--selected,var(--hover));white-space:nowrap}
+.dep-managed{padding:12px 8px;min-height:53px;border-bottom:1px solid var(--line)}
+.dep-system{padding:16px 8px 10px}
+.dep-controls,.dep-refresh,.dep-use{margin-left:auto;justify-content:flex-end}
+.dependencies button{padding:2px 12px;min-height:26px;border-radius:20px;font-weight:400}
+.dependencies button:not(.primary){border:none;background:transparent}
+.dependencies button:not(.primary):enabled:hover{background:var(--hover)}
+.dependencies .dep-refresh{display:grid;place-items:center;align-self:flex-start;padding:6px;color:var(--muted)}
+.dep-note{width:100%;font-size:12px}
+.dep-source{display:block;margin-top:9px;user-select:all}
+.dep-progress{min-width:140px}
+.dep-progress progress{display:block;width:100%;height:8px;margin-top:6px;accent-color:var(--accent)}
+@font-face{font-family:'Inter Variable';src:url('/public/assets/fonts/inter-latin-wght-normal.woff2');font-weight:100 900;font-display:swap}
+@font-face{font-family:'Inter Variable';src:url('/public/assets/fonts/inter-latin-ext-wght-normal.woff2');font-weight:100 900;font-display:swap;unicode-range:U+0100-024F}
+.workspace {height:100dvh}
+.titlebar h1 {overflow:hidden;white-space:nowrap}
+header svg,header path{pointer-events:none}
+main {grid-row:2;overflow-wrap:anywhere}
+.empty {display:grid;place-content:center;justify-items:center;gap:12px;min-height:90%;color:var(--muted)}
+.empty svg{width:44px;height:44px;stroke-width:1.2}
+.empty h2{color:var(--text);margin:0}
+.preferences .row,.proxy-actions {flex-wrap:wrap}
+.preferences .appearance label.row{display:flex;align-items:center;justify-content:space-between}
+.preferences .appearance select{display:block;width:100%}
+.workspace dialog{color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:16px;padding:24px;max-width:min(420px,90vw)}
+dialog::backdrop{background:#0006}
+.workspace dialog h2{margin:0 0 12px}
+.workspace dialog.settings-sheet{width:min(560px,calc(100vw - 32px));max-width:none;margin:auto;padding:0;background:var(--rail);overscroll-behavior:contain}
+.workspace dialog.settings-sheet h2{margin:0;padding:14px 20px;font-size:17px;line-height:1.4;border-bottom:1px solid var(--border)}
+.settings-sheet .monitor-settings{gap:14px;padding:14px 20px}
+.settings-sheet .setting-section{gap:8px;padding-top:12px}
+.settings-sheet .setting-section:first-child{border:0;padding-top:0}
+.settings-sheet .setting-row{gap:12px}
+.settings-sheet .setting-label{flex-wrap:wrap;column-gap:8px;row-gap:2px}
+.settings-sheet .setting-section small{color:var(--muted);line-height:1.5}
+.settings-sheet .share-fields label small{display:block;margin-top:4px}
+.settings-sheet .setting-section,.settings-sheet .share-fields{min-width:0;grid-template-columns:minmax(0,1fr)}
+.settings-sheet .exclusion-entry{display:grid;grid-template-columns:minmax(0,1fr) auto}
+.settings-sheet .exclusion-entry input:not([type=checkbox]){min-width:0;width:100%}
+.settings-sheet .exclusion-entry button,.settings-sheet .excluded-items button{flex:none;white-space:nowrap}
+.settings-sheet .excluded-items:empty{display:none}
+.settings-sheet .actions{position:sticky;bottom:0;z-index:1;margin:0;background:var(--rail);padding-block:10px}
+.settings-sheet .actions .unpair,.usage-settings .actions button:first-child{margin-inline-end:auto}
+.settings-sheet .unpair{color:var(--danger)}
+.settings-sheet form > [role=alert],.download-options > [role=alert]{margin:0;padding:0 20px 12px}
+[role=alert]{color:var(--danger)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:720px){aside{width:154px;padding-inline:8px}header{gap:6px;padding-inline:4px}.brand-logo{width:32px}.preferences section{padding-inline:10px}.preferences .row{padding-inline:2px;gap:6px}.titlebar{gap:3px;padding-inline:5px}main:has(.preferences){padding:12px}.titlebar .window-control{width:28px}nav a{overflow-wrap:anywhere}nav svg{min-width:18px}}
+@media(prefers-reduced-motion:reduce){*,*::before{transition:none!important;animation:none!important}}

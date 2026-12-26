@@ -1,0 +1,44 @@
+[package]
+name = "qt-hook"
+version = "0.1.0"
+description = "A Tauri App"
+authors = ["you"]
+edition = "2024"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "qt_hook_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+qt-hook-core.workspace = true
+qt-hook-download = { path = "../packages/download" }
+qt-hook-monitor.workspace = true
+qt-hook-usage.workspace = true
+dirs.workspace = true
+qt-hook-dashboard = { path = "../packages/dashboard" }
+tokio = { workspace = true, features = ["sync", "macros", "fs", "net", "io-util"] }
+chrono.workspace = true
+ring.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-autostart = "2.5.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.18"
+
+[lints]
+workspace = true

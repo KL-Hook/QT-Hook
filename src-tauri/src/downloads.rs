@@ -1,0 +1,510 @@
+mod cover_cache;
+mod download_retry;
+mod download_store;
+mod download_tasks;
+mod link;
+#[cfg(test)]
+mod tests;
+use download_tasks::Task;
+use qt_hook_download::{
+    Error, Queue, State,
+    auth::{self, Destination},
+    history::{History, HistoryError},
+    media::{Entry, Format, Media},
+    playlist, video,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tauri::{Emitter, Manager};
+use tokio::sync::Semaphore;
+
+// 原 use_downloads 的生命周期属于整个应用，不随 Leptos 路由销毁。
+type Service = Arc<Mutex<Downloads>>;
+pub(crate) struct Downloads {
+    root: PathBuf,
+    history: History,
+    queue: Queue,
+    paused: bool,
+    tasks: Arc<Mutex<Vec<Task>>>,
+    slots: Arc<Semaphore>,
+    destination: Destination,
+    protected: bool,
+    write_failed: bool,
+    saved: Vec<download_store::SavedTask>,
+    revision: u64,
+    view: Value,
+}
+#[derive(Deserialize)]
+pub(crate) struct Item {
+    url: String,
+    title: String,
+    duration: Option<f64>,
+}
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub(crate) enum Action {
+    Read,
+    Add {
+        items: Vec<Item>,
+        format: Format,
+        height: Option<u16>,
+    },
+    Options {
+        folder: String,
+        rate: u32,
+    },
+    Pause {
+        paused: bool,
+    },
+    ClearHistory,
+    ReadOptions,
+    Logs {
+        id: u64,
+    },
+    SaveAuth {
+        settings: auth::DownloadAuthSettings,
+    },
+    Tasks {
+        ids: Vec<u64>,
+        operation: Operation,
+    },
+    Quality {
+        id: u64,
+        value: String,
+    },
+    Open {
+        id: u64,
+    },
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Operation {
+    Pause,
+    Resume,
+    Cancel,
+    Remove,
+    Retry,
+    Probe,
+}
+impl Downloads {
+    fn new(root: PathBuf) -> Self {
+        let history = History::start(root.join("downloads.json"));
+        let path = root.join("download-auth.json");
+        let destination = auth::destination(&path)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| Destination {
+                folder: dirs::download_dir()
+                    .or_else(|| dirs::home_dir().map(|p| p.join("Downloads")))
+                    .unwrap_or_default()
+                    .display()
+                    .to_string(),
+                rate: 0,
+                prevent_sleep: false,
+                notify_download: false,
+            });
+        let queue = Queue::start(history.clone(), root.join("tools"), path);
+        queue.pause(true);
+        let restored = download_store::restore(&root.join("download-tasks.json"), &queue);
+        let protected = restored.is_err();
+        let tasks = restored.unwrap_or_default();
+        Self {
+            root,
+            history,
+            queue,
+            paused: true,
+            saved: download_store::snapshot(&tasks),
+            tasks: Arc::new(Mutex::new(tasks)),
+            slots: Arc::new(Semaphore::new(3)),
+            destination,
+            protected,
+            write_failed: false,
+            revision: 0,
+            view: Value::Null,
+        }
+    }
+    fn pause(&mut self, paused: bool) {
+        self.queue.pause(paused);
+        self.paused = paused;
+    }
+    fn apply(&mut self, request: Action) -> Result<(), Error> {
+        let path = self.root.join("download-auth.json");
+        let mut probes = vec![];
+        match request {
+            Action::Read | Action::ReadOptions | Action::Logs { .. } => (),
+            Action::SaveAuth { settings } => {
+                auth::save(&path, settings).map_err(|_| Error::Auth)?;
+                download_tasks::invalidate_previews();
+                probes.extend(
+                    self.tasks
+                        .lock()
+                        .map_err(|_| Error::Queue)?
+                        .iter()
+                        .filter(|t| !matches!(t.job.state(), State::Done | State::Cancelled))
+                        .map(|t| t.id),
+                );
+            }
+            Action::Open { .. } => return Err(Error::Folder),
+            Action::ClearHistory => self.history.clear(),
+            Action::Pause { paused } => self.pause(paused),
+            Action::Options { folder, rate } => {
+                let folder = folder.trim().to_owned();
+                if !std::path::Path::new(&folder).is_absolute() {
+                    return Err(Error::Folder);
+                }
+                let destination = Destination {
+                    folder,
+                    rate,
+                    ..self.destination.clone()
+                };
+                let settings = auth::load(&path).map_err(|_| Error::Auth)?;
+                auth::save_options(&path, settings, Some(destination.clone()))
+                    .map_err(|_| Error::Folder)?;
+                self.destination = destination;
+            }
+            Action::Add {
+                items,
+                format,
+                height,
+            } => {
+                let media = Media {
+                    format,
+                    height: height.filter(|_| !format.is_audio()),
+                    ..Default::default()
+                };
+                if items.is_empty() {
+                    return Err(Error::Link);
+                }
+                if !std::path::Path::new(&self.destination.folder).is_absolute() {
+                    return Err(Error::Folder);
+                }
+                let entries = items
+                    .into_iter()
+                    .map(|item| Entry {
+                        url: link::complete_video_link(item.url.trim().into()),
+                        title: item.title,
+                        thumbnail: None,
+                        duration: item.duration,
+                    })
+                    .collect::<Vec<_>>();
+                for entry in &entries {
+                    qt_hook_download::parse_link(&entry.url)?;
+                }
+                let mut tasks = self.tasks.lock().map_err(|_| Error::Queue)?;
+                for entry in entries {
+                    let job = self.queue.add(
+                        &entry,
+                        self.destination.folder.clone().into(),
+                        self.destination.rate,
+                        media.clone(),
+                    )?;
+                    let task = Task::new(job, entry.url, &media);
+                    probes.push(task.id);
+                    tasks.push(task);
+                }
+            }
+            Action::Quality { id, value } => {
+                let mut tasks = self.tasks.lock().map_err(|_| Error::Queue)?;
+                let task = tasks
+                    .iter_mut()
+                    .find(|t| t.id == id && t.can_change_resolution())
+                    .ok_or(Error::Queue)?;
+                task.set_resolution(&value);
+            }
+            Action::Tasks { ids, operation } => {
+                let mut tasks = self.tasks.lock().map_err(|_| Error::Queue)?;
+                for id in ids {
+                    let Some(task) = tasks.iter_mut().find(|t| t.id == id) else {
+                        continue;
+                    };
+                    let state = task.job.state();
+                    match operation {
+                        Operation::Pause | Operation::Resume if state.is_active() => {
+                            task.job.pause(matches!(operation, Operation::Pause))
+                        }
+                        Operation::Cancel | Operation::Remove => {
+                            task.cancel_probe();
+                            if state.is_active() {
+                                task.job.cancel()
+                            }
+                            if matches!(operation, Operation::Remove) {
+                                tasks.retain(|t| t.id != id)
+                            }
+                        }
+                        Operation::Retry => {
+                            if download_retry::retry(
+                                &mut tasks,
+                                id,
+                                &self.queue,
+                                &self.destination.rate.to_string(),
+                            )?
+                            .is_some()
+                            {
+                                probes.push(id)
+                            }
+                        }
+                        Operation::Probe if !matches!(state, State::Done | State::Cancelled) => {
+                            probes.push(id)
+                        }
+                        _ => (),
+                    }
+                }
+            }
+        }
+        if !probes.is_empty() {
+            let auth = auth::load(&path).unwrap_or_default();
+            for id in probes {
+                download_tasks::spawn_preview(
+                    &self.tasks,
+                    id,
+                    self.root.join("tools"),
+                    auth.clone(),
+                    self.slots.clone(),
+                );
+            }
+        }
+        Ok(())
+    }
+    // 在串行后台线程合并进度变化，写盘前释放任务列表锁；损坏的快照整个会话只读。
+    fn sync(&mut self) -> bool {
+        let (saved, rows, idle) = {
+            let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                download_store::snapshot(&tasks),
+                tasks.iter().map(row).collect::<Vec<_>>(),
+                !tasks
+                    .iter()
+                    .any(|t| matches!(t.job.state(), State::Waiting | State::Running(_))),
+            )
+        };
+        if idle && !self.paused {
+            self.pause(true)
+        }
+        if !self.protected && (saved != self.saved || self.write_failed) {
+            self.write_failed =
+                download_store::save(&self.root.join("download-tasks.json"), &saved).is_err();
+            if !self.write_failed {
+                self.saved = saved
+            }
+        }
+        let history = self.history.snapshot();
+        let failed = matches!(history, Err(HistoryError::Read | HistoryError::Write));
+        let view = json!({"paused":self.paused,"tasks":rows,"history":history.unwrap_or_default(),"history_error":failed,"protected":self.protected,"write_error":self.write_failed,"folder":self.destination.folder,"rate":self.destination.rate});
+        if self.view == view {
+            return false;
+        }
+        self.view = view;
+        self.revision += 1;
+        true
+    }
+}
+fn row(t: &Task) -> Value {
+    let data = t.job.data();
+    let (status, speed, error) = match t.job.state() {
+        State::Waiting => ("waiting", None, None),
+        State::Paused => ("paused", None, None),
+        State::Running(p) => ("running", p.and_then(|p| p.speed), None),
+        State::Done => ("done", None, None),
+        State::Cancelled => ("cancelled", None, None),
+        State::Failed(e) => ("failed", None, Some(e)),
+    };
+    let choice = t
+        .selected_format_id
+        .as_ref()
+        .map(|id| format!("id:{id}"))
+        .or_else(|| t.selected_height.map(|h| format!("{h}p")))
+        .unwrap_or_else(|| "auto".into());
+    json!({"id":t.id,"title":data.title,"format":t.format.label(),"quality":t.quality,"resolution":t.job.actual_resolution(),"duration":data.duration,"directory":t.job.directory,"created":t.created_at,"status":status,"speed":speed,"error":error,"percent":t.job.last_percent(),"preview":format!("{:?}",t.preview),"fallback":t.selection_fallback,"choice":choice,"automatic":t.automatic_format(),"formats":t.visible_formats(),"heights":t.heights,"editable":t.can_change_resolution(),"thumbnail":data.thumbnail.is_some(),"log_count":t.job.logs().len()})
+}
+
+pub fn setup(app: &tauri::App, root: PathBuf) {
+    let service = Arc::new(Mutex::new(tauri::async_runtime::block_on(async {
+        Downloads::new(root)
+    })));
+    app.manage(service.clone());
+    let handle = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let state = service.clone();
+            if let Ok(Some(rev)) = tokio::task::spawn_blocking(move || {
+                let mut d = state.lock().ok()?;
+                d.sync().then_some(d.revision)
+            })
+            .await
+            {
+                let _ = handle.emit("downloads-changed", rev);
+            }
+        }
+    });
+    app.manage(ExitPending::default());
+}
+
+#[derive(Default)]
+struct ExitPending(std::sync::atomic::AtomicBool);
+
+pub(crate) fn request_exit(app: &tauri::AppHandle) {
+    if app
+        .state::<ExitPending>()
+        .0
+        .swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        return;
+    }
+    let state = app.state::<Service>().inner().clone();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // 真正退出时才暂停下载；隐藏窗口不影响队列。
+        let _ = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let state = state.clone();
+                let stopped = tokio::task::spawn_blocking(move || {
+                    let Ok(mut d) = state.lock() else { return true };
+                    d.pause(true);
+                    let running = d.tasks.lock().is_ok_and(|tasks| {
+                        tasks
+                            .iter()
+                            .any(|t| matches!(t.job.state(), State::Running(_)))
+                    });
+                    if !running {
+                        d.sync();
+                    }
+                    !running
+                })
+                .await
+                .unwrap_or(true);
+                if stopped {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        app.exit(0);
+    });
+}
+#[tauri::command]
+pub(crate) async fn download_action(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Service>,
+    request: Action,
+) -> Result<Value, Error> {
+    use tauri_plugin_opener::OpenerExt;
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let mut d = state.lock().map_err(|_| Error::Queue)?;
+        if let Action::Logs { id } = request {
+            let tasks = d.tasks.lock().map_err(|_| Error::Queue)?;
+            let t = tasks.iter().find(|t| t.id == id).ok_or(Error::Queue)?;
+            let lines = t.job.logs();
+            // 只输出结构化阶段、不传出原生输出里的链接、路径、请求或凭据。
+            let events = lines
+                .iter()
+                .rev()
+                .take(40)
+                .filter_map(|line| {
+                    if line.starts_with("[Merger]") {
+                        Some("merge")
+                    } else if line.starts_with("[ExtractAudio]") {
+                        Some("audio")
+                    } else if line.starts_with("[download]") || line.starts_with("QT:") {
+                        Some("transfer")
+                    } else if line.starts_with("ERROR:") {
+                        Some("error")
+                    } else if line.starts_with("WARNING:") {
+                        Some("warning")
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            return Ok(json!(events));
+        }
+        if matches!(request, Action::ReadOptions) {
+            let settings =
+                auth::load(&d.root.join("download-auth.json")).map_err(|_| Error::Auth)?;
+            let browsers = auth::detect_browsers()
+                .into_iter()
+                .map(|b| json!({"id":b.browser,"label":b.browser.label(),"profiles":b.profiles}))
+                .collect::<Vec<_>>();
+            return Ok(json!({"settings":settings,"browsers":browsers}));
+        }
+        if let Action::Open { id } = request {
+            let folder = d
+                .tasks
+                .lock()
+                .map_err(|_| Error::Queue)?
+                .iter()
+                .find(|t| t.id == id)
+                .ok_or(Error::Folder)?
+                .job
+                .directory
+                .clone();
+            if !folder.is_dir() {
+                return Err(Error::Folder);
+            }
+            app.opener()
+                .open_path(folder.to_string_lossy(), None::<&str>)
+                .map_err(|_| Error::Folder)?;
+        } else {
+            d.apply(request)?;
+        }
+        if d.sync() {
+            let _ = app.emit("downloads-changed", d.revision);
+        }
+        Ok(json!({"revision":d.revision,"data":d.view}))
+    })
+    .await
+    .map_err(|_| Error::Queue)?
+}
+#[tauri::command]
+pub(crate) async fn download_playlist(
+    state: tauri::State<'_, Service>,
+    url: String,
+    start: usize,
+) -> Result<Value, Error> {
+    let url = link::complete_video_link(url);
+    qt_hook_download::parse_link(&url)?;
+    let single = || json!({"single":true,"entries":[{"url":url,"title":""}]});
+    if !playlist::is_list_candidate(&url) {
+        return Ok(single());
+    }
+    let root = state.lock().map_err(|_| Error::Queue)?.root.clone();
+    let auth = auth::load(&root.join("download-auth.json")).unwrap_or_default();
+    let limit = if start == 1 {
+        playlist::FIRST_PAGE
+    } else {
+        playlist::NEXT_PAGE
+    };
+    let required = playlist::requires_playlist(&url) || start > 1;
+    match playlist::preview(url.clone(), start, limit, root.join("tools"), auth).await {
+        Ok(p) => {
+            let entries=p.entries.iter().map(|entry|json!({"index":entry.index,"id":entry.id,"title":entry.title,"url":entry.url,"duration":entry.duration,"identity":entry.identity()})).collect::<Vec<_>>();
+            Ok(
+                json!({"single":!required&&entries.len()==1&&!p.truncated,"title":p.title,"entries":entries,"next":p.next_start.filter(|&cursor|cursor>start),"focus":p.focus_id,"first":playlist::is_youtube_video_list(&url),"season":url.contains("/bangumi/play/ss")}),
+            )
+        }
+        Err(_) if !required => Ok(single()),
+        Err(e) if e.code == "playlist_empty_anonymous" => Err(Error::Auth),
+        Err(_) => Err(Error::Link),
+    }
+}
+#[tauri::command]
+pub(crate) async fn download_cover(
+    state: tauri::State<'_, Service>,
+    id: u64,
+) -> Result<Option<String>, Error> {
+    let (url, thumb) = {
+        let d = state.lock().map_err(|_| Error::Queue)?;
+        let tasks = d.tasks.lock().map_err(|_| Error::Queue)?;
+        let t = tasks.iter().find(|t| t.id == id).ok_or(Error::Queue)?;
+        (t.url.clone(), t.job.data().thumbnail)
+    };
+    let resized = thumb.as_deref().and_then(video::bilibili_task_thumbnail);
+    Ok(cover_cache::load_cover(&url, thumb.as_deref(), resized.as_deref()).await)
+}

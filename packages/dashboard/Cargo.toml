@@ -1,0 +1,19 @@
+[package]
+name = "qt-hook-dashboard"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+qt-hook-monitor.workspace = true
+qt-hook-usage.workspace = true
+chrono.workspace = true
+sysinfo = { workspace = true, features = ["disk"] }
+serde.workspace = true
+serde_json.workspace = true
+reqwest = { workspace = true, features = ["json"] }
+tokio = { workspace = true, features = ["rt"] }
+
+[lints]
+workspace = true
