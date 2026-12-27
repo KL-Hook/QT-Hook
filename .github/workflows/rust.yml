@@ -39,7 +39,10 @@ jobs:
           cargo clippy --locked -p qt-hook-ui --target wasm32-unknown-unknown -- -D warnings
       - name: 构建前端资源
         run: |
-          cargo install trunk --version '=0.22.3' --locked
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-unknown-linux-gnu.tar.gz \
+            --output "$RUNNER_TEMP/trunk.tar.gz"
+          tar -xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$HOME/.cargo/bin" trunk
           trunk build --release --locked
       - name: 检查原生工作区
         run: |

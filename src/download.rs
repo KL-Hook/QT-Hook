@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use wasm_bindgen::prelude::*;
 mod download_auth;
+mod logs_dialog;
 mod playlist_dialog;
 mod task_card;
 
@@ -128,7 +129,7 @@ pub fn DownloadPage() -> impl IntoView {
             .collect::<Vec<_>>()
     });
     let options = RwSignal::new(false);
-    let history = RwSignal::new(false);
+    let logs_open = RwSignal::new(false);
     let ready = move || !d.state.with(Value::is_null);
     let paused = move || d.get("paused") == true;
     let toggle_select = move |_| {
@@ -142,23 +143,24 @@ pub fn DownloadPage() -> impl IntoView {
     <div class="media-options"><div class="switch-mode">{[(false,"视频","Video"),(true,"音频","Audio")].into_iter().map(|(a,z,en)|view!{<button type="button" aria-pressed=move||(d.audio.get()==a).to_string() on:click=move|_|d.audio.set(a)>{move||p.text(z,en)}</button>}).collect_view()}</div>
     <label class="format">{move||{let (formats,current)=if d.audio.get(){(vec!["Mp3","M4a","Opus"],d.audio_format)}else{(vec!["Mp4","Mkv"],d.video_format)};view!{<select aria-label=p.text("格式","Format") on:change=move|e|current.set(event_target_value(&e))>{formats.into_iter().map(|f|view!{<option value=f selected=current.get_untracked()==f>{f.to_uppercase()}</option>}).collect_view()}</select>}}}</label>
     <label><select aria-label=move||p.text("最高画质","Max quality") disabled=move||d.audio.get() on:change=move|e|d.height.set(event_target_value(&e).parse().ok())><option value="best">{move||p.text("最佳画质","Best quality")}</option>{[4320,2160,1440,1080,720,480,360].into_iter().map(|h|view!{<option value=h selected=d.height.get_untracked()==Some(h)>{format!("{h}p")}</option>}).collect_view()}</select></label></div>
-    {move||{let msg=if !desktop(){p.text("请在桌面应用中下载","Open the desktop app to download")}else if d.get("protected")==true{p.text("无法读取下载任务，已保留原文件。本次任务不会保存。","Cannot read saved tasks. This session will not be saved.")}else if d.get("write_error")==true{p.text("无法保存下载任务，请检查磁盘空间和写入权限。","Cannot save tasks. Check disk space and write permissions.")}else if d.get("history_error")==true{p.text("无法读写下载历史","Download history unavailable")}else{match d.error.get().as_str(){""=>"","Link"=>p.text("请检查视频链接或网络连接","Check the URL or connection"),"Auth"=>p.text("需要登录 Cookie，请检查下载设置","Sign-in cookies required. Check download options."),"Folder"=>p.text("请检查下载目录和限速","Check download folder and rate"),_=>p.text("操作失败，请重试","Operation failed. Retry.")}};(!msg.is_empty()).then(||view!{<span role="alert">{msg}</span>})}}
+    {move||{let msg=if !desktop(){p.text("请在桌面应用中下载","Open the desktop app to download")}else if d.get("protected")==true{p.text("无法读取下载任务，已保留原文件。本次任务不会保存。","Cannot read saved tasks. This session will not be saved.")}else if d.get("write_error")==true{p.text("无法保存下载任务，请检查磁盘空间和写入权限。","Cannot save tasks. Check disk space and write permissions.")}else{match d.error.get().as_str(){""=>"","Link"=>p.text("请检查视频链接或网络连接","Check the URL or connection"),"Auth"=>p.text("需要登录 Cookie，请检查下载设置","Sign-in cookies required. Check download options."),"Folder"=>p.text("请检查下载目录和限速","Check download folder and rate"),_=>p.text("操作失败，请重试","Operation failed. Retry.")}};(!msg.is_empty()).then(||view!{<span role="alert">{msg}</span>})}}
     </form>
-    <div class="status-tabs">{[("全部","All"),("等待中","Queued"),("下载中","Running"),("已完成","Completed"),("失败","Failed"),("已取消","Cancelled")].into_iter().enumerate().map(|(i,(z,en))|view!{<button aria-pressed=move||(tab.get()==i).to_string() on:click=move|_|{tab.set(i);history.set(false);options.set(false);checked.set(Default::default())}>{move||format!("{} {}",p.text(z,en),list(&d.get("tasks")).iter().filter(|t|i==0||group(t)==i).count())}</button>}).collect_view()}
+    <div class="status-tabs">{[("全部","All"),("等待中","Queued"),("下载中","Running"),("已完成","Completed"),("失败","Failed"),("已取消","Cancelled")].into_iter().enumerate().map(|(i,(z,en))|view!{<button aria-pressed=move||(tab.get()==i).to_string() on:click=move|_|{tab.set(i);options.set(false);checked.set(Default::default())}>{move||format!("{} {}",p.text(z,en),list(&d.get("tasks")).iter().filter(|t|i==0||group(t)==i).count())}</button>}).collect_view()}
     <button on:click=toggle_select>{move||if selecting.get(){p.text("完成","Done")}else{p.text("选择","Select")}}</button></div>
     <div class="job-list">
-    {move||if history.get(){view!{<History/>}.into_any()}else{view!{
+    {move||view!{
     {move||visible.get().is_empty().then(||view!{<p class="job-hint">{if desktop()&&!ready(){p.text("加载中…","Loading…")}else{p.text("暂无下载任务","No downloads yet")}}</p>})}
     <For each=move||visible.get() key=|id|*id children=move|id|view!{<task_card::Card id=id selecting=selecting checked=checked/>}/>
-    }.into_any()}}</div>
-    <footer>{move||if selecting.get()&&!history.get(){view!{
+    }}</div>
+    <footer>{move||if selecting.get(){view!{
     <button on:click=move|_|checked.set(visible.get().into_iter().collect())>{p.text("全选","Select all")}</button>
     {[("pause","暂停","Pause"),("resume","恢复","Resume"),("cancel","取消","Cancel"),("retry","重试","Retry"),("remove","移除","Remove")].into_iter().map(|(op,z,en)|view!{<button disabled=move||checked.with(BTreeSet::is_empty) on:click=move|_|{d.operate(checked.get().into_iter().collect(),op);checked.set(Default::default())}>{p.text(z,en)}</button>}).collect_view()}
     }.into_any()}else{view!{
     <button disabled=move||!ready() on:click=move|_|{d.error.set(String::new());options.set(true)}>{move||p.text("下载设置","Download options")}</button>
-    <button disabled=move||!ready() on:click=move|_|{history.update(|b| *b = !*b);options.set(false)}>{if history.get(){p.text("返回","Back")}else{p.text("历史记录","History")}}</button>
+    <button disabled=move||!ready() on:click=move|_|logs_open.set(true)>{move||p.text("任务日志","Task logs")}</button>
     <button class="primary" disabled=move||!list(&d.get("tasks")).iter().any(|t|matches!(t["status"].as_str(),Some("waiting"|"running"))) on:click=move|_|d.send(json!({"action":"pause","paused":!paused()}))>{move||if paused(){p.text("开始下载","Start downloads")}else{p.text("全部暂停","Pause all")}}</button>}.into_any()}}</footer>
     <Options close=options/>
+    <logs_dialog::LogsDialog open=logs_open/>
     <playlist_dialog::Playlist/>
     </article>}
 }
@@ -166,6 +168,7 @@ pub fn DownloadPage() -> impl IntoView {
 fn Options(close: RwSignal<bool>) -> impl IntoView {
     let p = expect_context::<Prefs>();
     let dialog = NodeRef::<leptos::html::Dialog>::new();
+    let saving = RwSignal::new(false);
     Effect::new(move |_| {
         let open = close.get();
         if let Some(el) = dialog.get() {
@@ -177,33 +180,80 @@ fn Options(close: RwSignal<bool>) -> impl IntoView {
             }
         }
     });
-    view! {<dialog class="download-dialog settings-sheet download-settings" node_ref=dialog aria-labelledby="download-options-title" on:cancel=move|e:leptos::ev::Event|{e.prevent_default();close.set(false)}>
-    <header class="playlist-head"><strong id="download-options-title">{move||p.text("下载设置","Download options")}</strong><button on:click=move|_|close.set(false)>{move||p.text("关闭","Close")}</button></header>
-    <Show when=move||close.get()><OptionsFields close=close/></Show>
+    view! {<dialog class="download-dialog settings-sheet download-settings" node_ref=dialog aria-label=move||p.text("下载设置","Download options") on:cancel=move|e:leptos::ev::Event|{e.prevent_default();if !saving.get(){close.set(false);}}>
+    <Show when=move||close.get()><OptionsFields close=close saving=saving/></Show>
     </dialog>}
 }
 
 #[component]
-fn OptionsFields(close: RwSignal<bool>) -> impl IntoView {
+fn OptionsFields(close: RwSignal<bool>, saving: RwSignal<bool>) -> impl IntoView {
     let d = expect_context::<Downloads>();
     let p = expect_context::<Prefs>();
     let folder = RwSignal::new(string(&d.get("folder")));
     let rate = RwSignal::new(d.get("rate").to_string());
-    view! {<section class="download-options"><form class="dialog-fields" on:submit=move|e|{e.prevent_default();let request=json!({"action":"options","folder":folder.get(),"rate":rate.get().parse::<u32>().ok()});spawn_local(async move{if d.execute(request).await{close.try_set(false);}})}>
-    <label>{p.text("下载目录","Download folder")}<input required prop:value=move||folder.get() on:input=move|e|folder.set(event_target_value(&e))/></label>
-    <label>{p.text("限速（MiB/s，0 不限）","Limit (MiB/s, 0 unlimited)")}<input required type="number" min="0" max="4294967295" prop:value=move||rate.get() on:input=move|e|rate.set(event_target_value(&e))/></label>
-    <div class="wide settings-submit"><button class="primary">{p.text("保存下载设置","Save download settings")}</button></div></form><download_auth::Auth/>
-    {move||(!d.error.with(String::is_empty)).then(||view!{<p role="alert">{p.text("无法保存下载设置，请检查目录和权限。","Could not save download settings. Check the folder and permissions.")}</p>})}
-    </section>
-    }
-}
-
-#[component]
-fn History() -> impl IntoView {
-    let d = expect_context::<Downloads>();
-    let p = expect_context::<Prefs>();
-    let confirm = RwSignal::new(false);
-    view! {<button disabled=move||list(&d.get("history")).is_empty() on:click=move|_|if confirm.get(){d.send(json!({"action":"clear_history"}));confirm.set(false)}else{confirm.set(true)}>{move||if confirm.get(){p.text("确认清空","Confirm clear")}else{p.text("清空历史记录","Clear history")}}</button>
-    {move||list(&d.get("history")).iter().map(|r|{let date=js_sys::Date::new(&JsValue::from_f64(r["timestamp"].as_f64().unwrap_or_default()*1000.));view!{<div class="job"><span class="badge">{if r["success"]==true{p.text("已完成","Completed")}else{p.text("失败","Failed")}}</span><div class="job-info"><div class="job-title">{string(&r["title"])}</div><div class="job-meta">{String::from(date.to_locale_string("default",&JsValue::UNDEFINED))}" · "{string(&r["directory"])}</div></div></div>}}).collect_view()}
+    let settings = RwSignal::new(Value::Null);
+    let browsers = RwSignal::new(Value::Null);
+    let load_failed = RwSignal::new(false);
+    spawn_local(async move {
+        match call(
+            "download_action",
+            json!({"request":{"action":"read_options"}}),
+        )
+        .await
+        {
+            Ok(mut v) => {
+                browsers.try_set(v["browsers"].take());
+                settings.try_set(v["settings"].take());
+            }
+            Err(_) => {
+                load_failed.try_set(true);
+            }
+        }
+    });
+    let submit = move |e: leptos::ev::SubmitEvent| {
+        e.prevent_default();
+        if saving.get() || settings.with(Value::is_null) {
+            return;
+        }
+        let Ok(rate) = rate.get().parse::<u32>() else {
+            return;
+        };
+        let request =
+            json!({"action":"options","folder":folder.get(),"rate":rate,"settings":settings.get()});
+        saving.set(true);
+        spawn_local(async move {
+            let success = d.execute(request).await;
+            saving.try_set(false);
+            if success {
+                close.try_set(false);
+            }
+        });
+    };
+    view! {
+    <form class="download-options" on:submit=submit>
+        <fieldset class="settings-fields" disabled=move||saving.get()>
+            <div class="dialog-fields">
+                <label class="wide">{p.text("设置下载位置","Download location")}<input required prop:value=move||folder.get() on:input=move|e|folder.set(event_target_value(&e))/></label>
+                <download_auth::Auth settings=settings browsers=browsers/>
+                <label class="settings-rate">{p.text("下载限速（MiB/s，0 不限）","Speed limit (MiB/s, 0 unlimited)")}<input required type="number" min="0" max="4294967295" prop:value=move||rate.get() on:input=move|e|rate.set(event_target_value(&e))/></label>
+            </div>
+        </fieldset>
+        <div class="settings-submit">
+            {move||{
+                let message = if load_failed.get() {
+                    p.text("无法读取 Cookie 设置。","Could not read cookie settings.")
+                } else {
+                    match d.error.get().as_str() {
+                        "" => "",
+                        "Folder" => p.text("请输入有效的绝对下载路径。","Enter a valid absolute download path."),
+                        _ => p.text("无法保存，请检查 Cookie 设置和目录权限。","Could not save. Check cookie settings and folder permissions."),
+                    }
+                };
+                (!message.is_empty()).then(||view!{<p role="alert">{message}</p>})
+            }}
+            <button type="button" disabled=move||saving.get() on:click=move|_|close.set(false)>{p.text("取消","Cancel")}</button>
+            <button class="primary" disabled=move||saving.get()||settings.with(Value::is_null)>{move||if saving.get(){p.text("保存中…","Saving…")}else{p.text("保存","Save")}}</button>
+        </div>
+    </form>
     }
 }

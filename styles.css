@@ -1,22 +1,47 @@
 @import url('/public/assets/main.css');
 .download .job-controls{display:flex;justify-content:flex-end;flex-wrap:wrap;max-width:40%;gap:2px}
 .download .job-controls button{display:grid;place-items:center;inline-size:30px;block-size:30px;padding:0}
+.download .job-controls .remove-task{order:1}
 .download{padding-inline:12px}
 .download footer{margin-inline:-12px;padding-inline:12px}
 .download .job-list{min-height:0;margin-inline:-6px;padding-inline:2px}
 .download .job > input[type=checkbox],.download .entry > input[type=checkbox]{width:auto;flex:none;margin:0}
 .download .job-title{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
-.download-dialog{max-height:calc(100dvh - 32px);overflow:auto}
-.download-options{display:grid}
-.download dialog.download-settings .dialog-fields{gap:10px 16px;padding:12px 20px}
-.download-settings .dialog-fields+.dialog-fields{border-top:1px solid var(--border)}
-.download-settings .dialog-fields:first-child{grid-template-columns:minmax(0,1fr) minmax(9rem,.45fr)}
-.download-settings .dialog-fields > strong{font-size:14px;line-height:1.4}
-.download-settings .dialog-fields label{line-height:1.4}
-.download-settings .dialog-fields > [role=alert]{grid-column:1/-1;margin:0}
-.download-settings .settings-submit{display:flex;justify-content:flex-end}
-.download-settings .playlist-head{position:sticky;top:0;z-index:1;background:var(--rail);padding:10px 20px}
-@media(max-width:440px){.download-settings .dialog-fields:first-child{grid-template-columns:minmax(0,1fr)}}
+.workspace dialog.download-settings{width:min(600px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 24px);padding:0;margin:auto;background:var(--rail);overflow:hidden}
+.workspace dialog.download-settings[open]{display:flex;flex-direction:column}
+.download dialog.download-settings form.download-options{display:flex;flex-direction:column;min-height:0}
+.download-settings .settings-fields{flex:1 1 auto;min-width:0;min-height:0;margin:0;border:0;padding:0;overflow:auto;overscroll-behavior:contain}
+.download-settings .dialog-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;padding:18px 20px;gap:12px 16px}
+.download-settings .settings-rate{grid-column:1}
+.download-settings .dialog-fields label{display:grid;gap:5px;min-width:0;margin:0;color:var(--text);font-size:14px;font-weight:500;line-height:1.4}
+.download-settings .dialog-fields select,.download-settings .dialog-fields input:not([type=checkbox]){width:100%;min-width:0;height:36px;margin:0}
+.download .download-settings .dialog-fields label:has(select)::after{top:auto;bottom:16px}
+.settings-submit{display:flex;flex:none;flex-wrap:wrap;justify-content:flex-end;gap:8px;padding:10px 20px;border-top:1px solid var(--border)}
+.settings-submit button{min-height:34px;padding:4px 14px}
+.settings-submit > [role=alert]{flex-basis:100%;margin:0;font-size:13px}
+@media(max-width:500px){.download-settings .dialog-fields{grid-template-columns:minmax(0,1fr);padding-inline:16px}.settings-submit{padding-inline:16px}}
+.workspace dialog.playlist-dialog{width:min(720px,94vw);max-width:94vw;max-height:92dvh;padding:0;margin:auto;background:var(--rail)}
+.workspace dialog.playlist-dialog[open]{display:flex;flex-direction:column;overflow:hidden}
+.playlist-dialog .playlist-body{position:relative;min-height:0;max-height:66dvh;overscroll-behavior:contain}
+.playlist-dialog .playlist-head,.playlist-dialog .playlist-foot{flex:none}
+.playlist-dialog .playlist-head{padding:12px 20px}
+.playlist-dialog .playlist-title{overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.playlist-dialog .entry:has(input:checked){background:var(--hover)}
+.workspace dialog.log-dialog{width:min(620px,94vw);max-width:94vw;max-height:86dvh;padding:0;margin:auto;background:var(--rail)}
+.workspace dialog.log-dialog[open]{display:flex;flex-direction:column;overflow:hidden}
+.log-dialog .playlist-head,.log-dialog .playlist-foot{flex:none}
+.log-dialog .playlist-head{padding:10px 16px}
+.log-toolbar{display:flex;align-items:center;gap:10px;padding:8px 16px;border-bottom:1px solid var(--border);flex:none}
+.log-toolbar label{flex:1;min-width:0;display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
+.log-toolbar select{flex:1;min-width:0;max-width:100%}
+.log-body{min-height:min(120px,24dvh);max-height:50dvh;padding:10px 16px;display:block;flex:1}
+.log-events{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.log-event{display:flex;align-items:flex-start;gap:10px;padding:9px 11px;border:1px solid var(--border);border-radius:10px;background:var(--bg);font-size:13px}
+.log-event-dot{flex:none;width:8px;height:8px;margin-top:6px;border-radius:50%;background:var(--muted)}
+.log-event.event-error .log-event-dot{background:var(--danger)}
+.log-event.event-warning .log-event-dot{background:#d89b2f}
+.log-event.event-merge .log-event-dot,.log-event.event-audio .log-event-dot{background:var(--accent)}
+.log-event.event-error{color:var(--danger)}
 .playlist-selection{padding:8px 0;color:var(--text);font-size:13px}
 .playlist-selection ul{margin:4px 0 0;padding-inline-start:20px;max-height:5em;overflow:auto}
 .playlist-entries .entry:has(input:checked) .entry-title{color:var(--accent);font-weight:600}
@@ -58,7 +83,7 @@ main {grid-row:2;overflow-wrap:anywhere}
 .workspace dialog{color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:16px;padding:24px;max-width:min(420px,90vw)}
 dialog::backdrop{background:#0006}
 .workspace dialog h2{margin:0 0 12px}
-.workspace dialog.settings-sheet{width:min(560px,calc(100vw - 32px));max-width:none;margin:auto;padding:0;background:var(--rail);overscroll-behavior:contain}
+.workspace dialog.settings-sheet:not(.download-settings){width:min(560px,calc(100vw - 32px));max-width:none;margin:auto;padding:0;background:var(--rail);overscroll-behavior:contain}
 .workspace dialog.settings-sheet h2{margin:0;padding:14px 20px;font-size:17px;line-height:1.4;border-bottom:1px solid var(--border)}
 .settings-sheet .monitor-settings{gap:14px;padding:14px 20px}
 .settings-sheet .setting-section{gap:8px;padding-top:12px}
@@ -75,7 +100,7 @@ dialog::backdrop{background:#0006}
 .settings-sheet .actions{position:sticky;bottom:0;z-index:1;margin:0;background:var(--rail);padding-block:10px}
 .settings-sheet .actions .unpair,.usage-settings .actions button:first-child{margin-inline-end:auto}
 .settings-sheet .unpair{color:var(--danger)}
-.settings-sheet form > [role=alert],.download-options > [role=alert]{margin:0;padding:0 20px 12px}
+.settings-sheet form > [role=alert]{margin:0;padding:0 20px 12px}
 [role=alert]{color:var(--danger)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @media(max-width:720px){aside{width:154px;padding-inline:8px}header{gap:6px;padding-inline:4px}.brand-logo{width:32px}.preferences section{padding-inline:10px}.preferences .row{padding-inline:2px;gap:6px}.titlebar{gap:3px;padding-inline:5px}main:has(.preferences){padding:12px}.titlebar .window-control{width:28px}nav a{overflow-wrap:anywhere}nav svg{min-width:18px}}

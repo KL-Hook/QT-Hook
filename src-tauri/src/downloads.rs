@@ -57,6 +57,7 @@ pub(crate) enum Action {
     Options {
         folder: String,
         rate: u32,
+        settings: auth::DownloadAuthSettings,
     },
     Pause {
         paused: bool,
@@ -65,9 +66,6 @@ pub(crate) enum Action {
     ReadOptions,
     Logs {
         id: u64,
-    },
-    SaveAuth {
-        settings: auth::DownloadAuthSettings,
     },
     Tasks {
         ids: Vec<u64>,
@@ -137,22 +135,14 @@ impl Downloads {
         let mut probes = vec![];
         match request {
             Action::Read | Action::ReadOptions | Action::Logs { .. } => (),
-            Action::SaveAuth { settings } => {
-                auth::save(&path, settings).map_err(|_| Error::Auth)?;
-                download_tasks::invalidate_previews();
-                probes.extend(
-                    self.tasks
-                        .lock()
-                        .map_err(|_| Error::Queue)?
-                        .iter()
-                        .filter(|t| !matches!(t.job.state(), State::Done | State::Cancelled))
-                        .map(|t| t.id),
-                );
-            }
             Action::Open { .. } => return Err(Error::Folder),
             Action::ClearHistory => self.history.clear(),
             Action::Pause { paused } => self.pause(paused),
-            Action::Options { folder, rate } => {
+            Action::Options {
+                folder,
+                rate,
+                settings,
+            } => {
                 let folder = folder.trim().to_owned();
                 if !std::path::Path::new(&folder).is_absolute() {
                     return Err(Error::Folder);
@@ -162,10 +152,21 @@ impl Downloads {
                     rate,
                     ..self.destination.clone()
                 };
-                let settings = auth::load(&path).map_err(|_| Error::Auth)?;
-                auth::save_options(&path, settings, Some(destination.clone()))
-                    .map_err(|_| Error::Folder)?;
+                let previous = auth::load(&path).map_err(|_| Error::Auth)?;
+                let saved = auth::save_options(&path, settings, Some(destination.clone()))
+                    .map_err(|_| Error::Auth)?;
                 self.destination = destination;
+                if saved != previous {
+                    download_tasks::invalidate_previews();
+                    probes.extend(
+                        self.tasks
+                            .lock()
+                            .map_err(|_| Error::Queue)?
+                            .iter()
+                            .filter(|t| !matches!(t.job.state(), State::Done | State::Cancelled))
+                            .map(|t| t.id),
+                    );
+                }
             }
             Action::Add {
                 items,
@@ -402,28 +403,31 @@ pub(crate) async fn download_action(
             let tasks = d.tasks.lock().map_err(|_| Error::Queue)?;
             let t = tasks.iter().find(|t| t.id == id).ok_or(Error::Queue)?;
             let lines = t.job.logs();
-            // 只输出结构化阶段、不传出原生输出里的链接、路径、请求或凭据。
+            let total = lines.len();
+            // 只输出结构化阶段，不传出原生输出里的链接、路径、请求或凭据。
             let events = lines
                 .iter()
-                .rev()
-                .take(40)
+                .skip(total.saturating_sub(120))
                 .filter_map(|line| {
-                    if line.starts_with("[Merger]") {
+                    if line.starts_with("[Merger]") || line.starts_with("[ffmpeg]") {
                         Some("merge")
                     } else if line.starts_with("[ExtractAudio]") {
                         Some("audio")
-                    } else if line.starts_with("[download]") || line.starts_with("QT:") {
+                    } else if line.starts_with("[download]") {
                         Some("transfer")
                     } else if line.starts_with("ERROR:") {
                         Some("error")
                     } else if line.starts_with("WARNING:") {
                         Some("warning")
+                    } else if line.starts_with("[info]") {
+                        Some("info")
                     } else {
                         None
                     }
                 })
+                .map(|kind| json!({"kind": kind}))
                 .collect::<Vec<_>>();
-            return Ok(json!(events));
+            return Ok(json!({"total": total, "limit": 120, "events": events}));
         }
         if matches!(request, Action::ReadOptions) {
             let settings =

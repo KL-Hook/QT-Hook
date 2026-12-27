@@ -95,7 +95,26 @@ pub(super) fn Playlist() -> impl IntoView {
         let open = !d.playlist.with(Value::is_null);
         if let Some(el) = modal.get() {
             if open && !el.open() {
-                let _ = el.show_modal();
+                if el.show_modal().is_ok() {
+                    request_animation_frame(move || {
+                        if !el.open() {
+                            return;
+                        }
+                        if let Ok(Some(body)) = el.query_selector(".playlist-body") {
+                            let offset = body
+                                .query_selector(".entry:has(input:checked)")
+                                .ok()
+                                .flatten()
+                                .map_or(0, |row| {
+                                    use wasm_bindgen::JsCast;
+                                    let row = row.unchecked_into::<leptos::web_sys::HtmlElement>();
+                                    row.offset_top()
+                                        - (body.client_height() - row.offset_height()) / 2
+                                });
+                            body.set_scroll_top(offset);
+                        }
+                    });
+                }
             } else if !open && el.open() {
                 el.close();
             }
@@ -103,7 +122,7 @@ pub(super) fn Playlist() -> impl IntoView {
     });
     let close = move |_| d.playlist.set(Value::Null);
     view! {<dialog class="playlist-dialog" node_ref=modal aria-labelledby="playlist-title" on:cancel=move|e:leptos::ev::Event|{e.prevent_default();if !d.busy.get(){d.playlist.set(Value::Null)}}>
-    <header class="playlist-head"><strong id="playlist-title" class="playlist-title">{move||d.playlist.with(|v|string(&v["title"]))}</strong><button disabled=move||d.busy.get() on:click=close>{move||p.text("关闭","Close")}</button></header>
+    <header class="playlist-head"><strong id="playlist-title" class="playlist-title">{move||d.playlist.with(|v|string(&v["title"]))}</strong><button type="button" class="icon-button" title=move||p.text("关闭","Close") aria-label=move||p.text("关闭","Close") disabled=move||d.busy.get() on:click=close><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button></header>
     <div class="playlist-body"><div class="playlist-entries">{move||d.playlist.with(|v|list(&v["entries"]).iter().filter_map(|r|{let id=index(r)?;let title=string(&r["title"]);let tooltip=title.clone();Some(view!{<label class="entry"><input type="checkbox" disabled=move||d.busy.get() prop:checked=move||d.selected.with(|s|s.contains(&id)) on:change=move|_|d.selected.update(|s|{if !s.remove(&id){s.insert(id);}})/><span class="entry-index">{id}</span><span class="entry-title" title=tooltip>{title}</span></label>})}).collect_view())}</div>
     {move||d.playlist.with(|v|v["next"].as_u64()).map(|n|view!{<button disabled=move||d.busy.get() on:click=move|_|d.preview(n as usize)>{p.text("加载更多","Load more")}</button>})}
     {move||(!d.error.with(String::is_empty)).then(||view!{<p role="alert">{p.text("操作失败，请重试","Operation failed. Retry.")}</p>})}
@@ -112,6 +131,6 @@ pub(super) fn Playlist() -> impl IntoView {
     {move||{let selected=d.selected.get();(!selected.is_empty()).then(||view!{<ul>{d.playlist.with(|v|list(&v["entries"]).iter().filter(|r|index(r).is_some_and(|id|selected.contains(&id))).map(|r|view!{<li>{string(&r["title"])}</li>}).collect_view())}</ul>})}}
     </section>
     </div>
-    <div class="playlist-head"><button disabled=move||d.busy.get() on:click=move|_|d.selected.set(d.playlist.with(|v|list(&v["entries"]).iter().filter_map(index).collect()))>{move||p.text("全选","Select all")}</button><button disabled=move||d.busy.get() on:click=move|_|d.selected.set(Default::default())>{move||p.text("取消选择","Deselect")}</button><button class="primary" disabled=move||d.busy.get()||d.selected.with(BTreeSet::is_empty) on:click=move|_|{d.busy.set(true);let items=d.playlist.with(|v|list(&v["entries"]).iter().filter(|r|index(r).is_some_and(|i|d.selected.with(|s|s.contains(&i)))).cloned().collect::<Vec<_>>());spawn_local(async move{d.add(json!(items)).await;d.busy.set(false)})}>{move||format!("{} ({})",p.text("添加所选","Add selected"),d.selected.with(BTreeSet::len))}</button></div>
+    <div class="playlist-foot"><div class="playlist-tools"><button disabled=move||d.busy.get() on:click=move|_|d.selected.set(d.playlist.with(|v|list(&v["entries"]).iter().filter_map(index).collect()))>{move||p.text("全选","Select all")}</button><button disabled=move||d.busy.get() on:click=move|_|d.selected.set(Default::default())>{move||p.text("取消选择","Deselect")}</button></div><button class="primary" disabled=move||d.busy.get()||d.selected.with(BTreeSet::is_empty) on:click=move|_|{d.busy.set(true);let items=d.playlist.with(|v|list(&v["entries"]).iter().filter(|r|index(r).is_some_and(|i|d.selected.with(|s|s.contains(&i)))).cloned().collect::<Vec<_>>());spawn_local(async move{d.add(json!(items)).await;d.busy.set(false)})}>{move||format!("{} ({})",p.text("添加所选","Add selected"),d.selected.with(BTreeSet::len))}</button></div>
     </dialog>}
 }

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>top.hook</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>QT-Hook</name>
+  <summary>Batch video downloader and system monitor</summary>
+  <developer id="io.github.kl_hook">
+    <name>QT-Hook</name>
+  </developer>
+  <description>
+    <p>Queue video downloads, choose available resolutions, or extract audio. QT-Hook restores the queue when you reopen the app, with downloads paused until you resume them.</p>
+    <p>Monitor CPU, memory, disk, and network activity in real time, and review how long you use each application.</p>
+    <p>On Ubuntu, download the DEB package for your processor (amd64 or arm64). Open it in App Center if local package installation is available, or install it with apt from the directory containing the downloaded file. After installation, open QT-Hook from the application menu.</p>
+  </description>
+  <launchable type="desktop-id">qt-hook.desktop</launchable>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <url type="homepage">https://github.com/KL-Hook/QT-Hook</url>
+  <url type="bugtracker">https://github.com/KL-Hook/QT-Hook/issues</url>
+  <content_rating type="oars-1.1"/>
+</component>
