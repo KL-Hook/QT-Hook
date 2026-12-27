@@ -113,9 +113,32 @@ jobs:
           tauri="cargo-tauri-$host.$tauri_ext"
           curl --fail --silent --show-error --location --retry 3 --remote-name "https://github.com/trunk-rs/trunk/releases/download/v0.22.3/$trunk"
           curl --fail --silent --show-error --location --retry 3 --remote-name "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.1/$tauri"
-          if [[ "$trunk_ext" == zip ]]; then unzip -q "$trunk" "trunk$exe"; else tar -xzf "$trunk" trunk; fi
-          if [[ "$tauri_ext" == zip ]]; then unzip -q "$tauri" "cargo-tauri$exe"; else tar -xzf "$tauri" cargo-tauri; fi
-          install -m 755 "trunk$exe" "cargo-tauri$exe" "$HOME/.cargo/bin/"
+          case "$RUNNER_OS" in
+            Windows)
+              TRUNK_ARCHIVE="$trunk" TAURI_ARCHIVE="$tauri" powershell.exe -NoProfile -NonInteractive -Command '
+                $ErrorActionPreference = "Stop"
+                Expand-Archive -LiteralPath $env:TRUNK_ARCHIVE -DestinationPath .
+                Expand-Archive -LiteralPath $env:TAURI_ARCHIVE -DestinationPath .
+              '
+              ;;
+            macOS)
+              tar -xzf "$trunk" trunk
+              unzip -q "$tauri" cargo-tauri
+              ;;
+            Linux)
+              tar -xzf "$trunk" trunk
+              tar -xzf "$tauri" cargo-tauri
+              ;;
+          esac
+          bin="$tools_dir/bin"
+          mkdir -p "$bin"
+          install -m 755 "trunk$exe" "cargo-tauri$exe" "$bin/"
+          export PATH="$bin:$PATH"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cygpath -w "$bin" >> "$GITHUB_PATH"
+          else
+            echo "$bin" >> "$GITHUB_PATH"
+          fi
           trunk --version
           cargo tauri --version
       - name: 生成安装包
