@@ -15,6 +15,7 @@ pub(super) async fn probe(
     url: &Url,
     tools: &Path,
     auth: &DownloadAuthSettings,
+    force_cookie_refresh: bool,
     on_metadata: &mut (impl FnMut(VideoMetadata) + Send),
 ) -> Option<VideoPreview> {
     let path = bilibili_path(url)?;
@@ -23,8 +24,13 @@ pub(super) async fn probe(
         .or_else(|| playlist::video_target(url).map(|target| Target::Video(Box::new(target))))?;
     let proxy = crate::proxy::current();
     let client = crate::proxy::http_client(proxy, TIMEOUT).ok()?;
-    let (cookie, mut issue) =
-        crate::auth::bilibili_cookie_header_with_issue(auth, tools, url).await;
+    let (cookie, mut issue) = crate::auth::bilibili_cookie_header_with_issue_force(
+        auth,
+        tools,
+        url,
+        force_cookie_refresh,
+    )
+    .await;
     let mut preview = probe_target(&client, &target, proxy, cookie.as_deref(), on_metadata).await;
     if auth.mode == CookieMode::Off || preview.as_ref().is_some_and(|p| !low_quality(p)) {
         return preview;
