@@ -5,7 +5,7 @@ use ring::{digest, signature};
 use semver::Version;
 use serde::Deserialize;
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
     time::Duration,
@@ -134,7 +134,7 @@ impl Package {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            builder.permissions(std::fs::Permissions::from_mode(0o700));
+            builder.permissions(fs::Permissions::from_mode(0o700));
         }
         let dir = builder.tempdir_in(cache)?;
         let path = dir.path().join(name);
@@ -244,7 +244,6 @@ pub async fn download(
 mod tests {
     use super::*;
     use signature::{Ed25519KeyPair, KeyPair};
-    use std::fs;
 
     const SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
