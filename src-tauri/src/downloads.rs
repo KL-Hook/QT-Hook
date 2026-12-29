@@ -8,7 +8,7 @@ mod tests;
 use download_tasks::Task;
 use qt_hook_download::{
     Error, Queue, State,
-    auth::{self, Destination},
+    auth::{self, CookieIssue, Destination},
     history::{History, HistoryError},
     media::{Entry, Format, Media},
     playlist, video,
@@ -58,6 +58,7 @@ pub(crate) enum Action {
         folder: String,
         rate: u32,
         settings: auth::DownloadAuthSettings,
+        pasted_cookie: Option<String>,
     },
     Pause {
         paused: bool,
@@ -132,7 +133,7 @@ impl Downloads {
     }
     fn apply(&mut self, request: Action) -> Result<(), Error> {
         let path = self.root.join("download-auth.json");
-        let mut probes = vec![];
+        let mut probes: Vec<(u64, bool)> = vec![];
         match request {
             Action::Read | Action::ReadOptions | Action::Logs { .. } => (),
             Action::Open { .. } => return Err(Error::Folder),
@@ -142,6 +143,7 @@ impl Downloads {
                 folder,
                 rate,
                 settings,
+                pasted_cookie,
             } => {
                 let folder = folder.trim().to_owned();
                 if !std::path::Path::new(&folder).is_absolute() {
@@ -153,8 +155,14 @@ impl Downloads {
                     ..self.destination.clone()
                 };
                 let previous = auth::load(&path).map_err(|_| Error::Auth)?;
-                let saved = auth::save_options(&path, settings, Some(destination.clone()))
-                    .map_err(|_| Error::Auth)?;
+                let saved = auth::save_options_with_pasted_cookie(
+                    &path,
+                    &previous,
+                    settings,
+                    destination.clone(),
+                    pasted_cookie.as_deref(),
+                )
+                .map_err(|_| Error::Auth)?;
                 self.destination = destination;
                 if saved != previous {
                     download_tasks::invalidate_previews();
@@ -164,7 +172,7 @@ impl Downloads {
                             .map_err(|_| Error::Queue)?
                             .iter()
                             .filter(|t| !matches!(t.job.state(), State::Done | State::Cancelled))
-                            .map(|t| t.id),
+                            .map(|t| (t.id, false)),
                     );
                 }
             }
@@ -205,7 +213,7 @@ impl Downloads {
                         media.clone(),
                     )?;
                     let task = Task::new(job, entry.url, &media);
-                    probes.push(task.id);
+                    probes.push((task.id, false));
                     tasks.push(task);
                 }
             }
@@ -246,26 +254,30 @@ impl Downloads {
                             )?
                             .is_some()
                             {
-                                probes.push(id)
+                                probes.push((id, true))
                             }
                         }
                         Operation::Probe if !matches!(state, State::Done | State::Cancelled) => {
-                            probes.push(id)
+                            probes.push((id, true))
                         }
                         _ => (),
                     }
                 }
             }
         }
+        if probes.iter().any(|(_, force)| *force) {
+            download_tasks::invalidate_previews();
+        }
         if !probes.is_empty() {
             let auth = auth::load(&path).unwrap_or_default();
-            for id in probes {
+            for (id, force_cookie_refresh) in probes {
                 download_tasks::spawn_preview(
                     &self.tasks,
                     id,
                     self.root.join("tools"),
                     auth.clone(),
                     self.slots.clone(),
+                    force_cookie_refresh,
                 );
             }
         }
@@ -320,7 +332,19 @@ fn row(t: &Task) -> Value {
         .map(|id| format!("id:{id}"))
         .or_else(|| t.selected_height.map(|h| format!("{h}p")))
         .unwrap_or_else(|| "auto".into());
-    json!({"id":t.id,"title":data.title,"format":t.format.label(),"quality":t.quality,"resolution":t.job.actual_resolution(),"duration":data.duration,"directory":t.job.directory,"created":t.created_at,"status":status,"speed":speed,"error":error,"percent":t.job.last_percent(),"preview":format!("{:?}",t.preview),"fallback":t.selection_fallback,"choice":choice,"automatic":t.automatic_format(),"formats":t.visible_formats(),"heights":t.heights,"editable":t.can_change_resolution(),"thumbnail":data.thumbnail.is_some(),"log_count":t.job.logs().len()})
+    let cookie_issue = match t.cookie_issue {
+        Some(CookieIssue::Decrypt) => Some("Decrypt"),
+        Some(CookieIssue::Locked) => Some("Locked"),
+        Some(CookieIssue::MissingProfile) => Some("MissingProfile"),
+        Some(CookieIssue::Failed) => Some("Failed"),
+        Some(CookieIssue::NotLoggedIn) => Some("NotLoggedIn"),
+        Some(CookieIssue::PreviewOnly) => Some("PreviewOnly"),
+        Some(CookieIssue::Restricted) => Some("Restricted"),
+        Some(CookieIssue::LoginUnknown) => Some("LoginUnknown"),
+        None => None,
+    };
+    let max_height = t.heights.iter().copied().max();
+    json!({"id":t.id,"title":data.title,"format":t.format.label(),"quality":t.quality,"resolution":t.job.actual_resolution(),"duration":data.duration,"directory":t.job.directory,"created":t.created_at,"status":status,"speed":speed,"error":error,"percent":t.job.last_percent(),"preview":format!("{:?}",t.preview),"fallback":t.selection_fallback,"choice":choice,"automatic":t.automatic_format(),"formats":t.visible_formats(),"heights":t.heights,"max_height":max_height,"cookie_issue":cookie_issue,"editable":t.can_change_resolution(),"thumbnail":data.thumbnail.is_some(),"log_count":t.job.logs().len()})
 }
 
 pub fn setup(app: &tauri::App, root: PathBuf) {

@@ -380,6 +380,23 @@ pub(super) fn browser_selector(
             .map(|(_, profile)| profile)
     }
     .ok_or("download_auth_invalid_profile")?;
+    #[cfg(target_os = "linux")]
+    if matches!(
+        browser,
+        Browser::Brave
+            | Browser::Chrome
+            | Browser::Chromium
+            | Browser::Edge
+            | Browser::Opera
+            | Browser::Vivaldi
+            | Browser::Whale
+    ) {
+        return Ok(format!(
+            "{}+gnomekeyring:{}",
+            browser.as_str(),
+            profile.value
+        ));
+    }
     Ok(format!("{}:{}", browser.as_str(), profile.value))
 }
 
@@ -452,6 +469,9 @@ mod tests {
             profile: Some("Profile 1".into()),
             ..Default::default()
         };
+        #[cfg(target_os = "linux")]
+        let expected = format!("chrome+gnomekeyring:{}", profile.display());
+        #[cfg(not(target_os = "linux"))]
         let expected = format!("chrome:{}", profile.display());
         assert_eq!(
             browser_selector(&settings, &detected).ok().as_deref(),

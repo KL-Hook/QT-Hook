@@ -47,6 +47,8 @@ fn classify_export_issue(stderr: &str) -> Option<CookieIssue> {
     let text = stderr.to_ascii_lowercase();
     let decrypt = text.contains("unknown cookie version")
         || text.contains("could not be decrypted")
+        || text.contains("cannot decrypt")
+        || text.contains("no key found")
         || text.contains("app-bound encryption")
         || text.contains("app bound encryption")
         || ((text.contains("failed to decrypt") || text.contains("could not decrypt"))
@@ -187,7 +189,8 @@ fn browser_db_newer(selector: &str, jar: &Path) -> bool {
     let Some((name, profile)) = selector.split_once(':') else {
         return false;
     };
-    let Ok(browser) = name.parse::<Browser>() else {
+    let browser_name = name.split_once('+').map_or(name, |(browser, _)| browser);
+    let Ok(browser) = browser_name.parse::<Browser>() else {
         return false;
     };
     let Some(database) = super::browser::cookie_database(browser, Path::new(profile)) else {
@@ -338,7 +341,16 @@ pub async fn bilibili_cookie_header(
 pub async fn bilibili_cookie_header_with_issue(
     settings: &DownloadAuthSettings,
     tools: &Path,
+    url: &Url,
+) -> (Option<String>, Option<CookieIssue>) {
+    bilibili_cookie_header_with_issue_force(settings, tools, url, false).await
+}
+
+pub async fn bilibili_cookie_header_with_issue_force(
+    settings: &DownloadAuthSettings,
+    tools: &Path,
     _url: &Url,
+    force: bool,
 ) -> (Option<String>, Option<CookieIssue>) {
     match settings.mode {
         CookieMode::Off => (None, None),
@@ -352,7 +364,7 @@ pub async fn bilibili_cookie_header_with_issue(
             )
         }
         CookieMode::Browser => {
-            let (jar, issue) = bilibili_jar_with_issue(settings, tools, false).await;
+            let (jar, issue) = bilibili_jar_with_issue(settings, tools, force).await;
             let header = jar
                 .and_then(|jar| fs::read_to_string(&jar).ok())
                 .and_then(|text| cookie_header_from_text(&text, "bilibili.com"));

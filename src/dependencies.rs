@@ -69,8 +69,8 @@ fn message(p: Prefs, key: &str) -> &'static str {
             "Request failed. Check your network and proxy settings.",
         ),
         "Restricted" => (
-            "GitHub 拒绝访问或已限流，请稍后重试。",
-            "GitHub denied or rate-limited the request. Try again later.",
+            "GitHub Release 访问受限，请检查网络或代理设置。",
+            "GitHub Release access is restricted. Check your network or proxy settings.",
         ),
         "InvalidMetadata" => (
             "GitHub 返回的版本信息无效。",

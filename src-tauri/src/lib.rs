@@ -1,3 +1,5 @@
+use tauri::Manager;
+
 mod autostart;
 mod dependencies;
 #[path = "../../src/dependency_api.rs"]
@@ -11,6 +13,14 @@ mod tray;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }));
     #[cfg(desktop)]
     let builder = builder.plugin(
         tauri_plugin_autostart::Builder::new()

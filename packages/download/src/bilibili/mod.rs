@@ -16,9 +16,10 @@ pub(crate) async fn probe(
     url: &Url,
     tools: &Path,
     auth: &DownloadAuthSettings,
+    force_cookie_refresh: bool,
     on_metadata: &mut (impl FnMut(crate::video::VideoMetadata) + Send),
 ) -> Option<crate::video::VideoPreview> {
-    quality::probe(url, tools, auth, on_metadata).await
+    quality::probe(url, tools, auth, force_cookie_refresh, on_metadata).await
 }
 
 /// 试看、缺少视频轨道或仅有低清晰度时，使用 yt-dlp 复核。

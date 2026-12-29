@@ -233,17 +233,6 @@ pub(crate) async fn downloader(root: &std::path::Path) -> Result<Command, Error>
 
 async fn downloader_command(executable: &std::path::Path, _root: &std::path::Path) -> Command {
     let mut cmd = command(executable);
-    #[cfg(target_os = "linux")]
-    if let Some(directory) = auth::python_shim(executable, _root).await {
-        let mut paths = directory.into_os_string();
-        if let Some(existing) = std::env::var_os("PYTHONPATH")
-            && !existing.is_empty()
-        {
-            paths.push(":");
-            paths.push(existing);
-        }
-        cmd.env("PYTHONPATH", paths);
-    }
     proxy::apply(&mut cmd, proxy::current());
     // Windows 管道默认按系统代码页输出，中文标题会让 UTF-8 解码失败或日志乱码。
     cmd.env("PYTHONUTF8", "1")
@@ -317,7 +306,7 @@ async fn download(
         .map_err(|_| Error::Folder)?;
     let mut cmd = downloader(tools).await?;
     let auth = auth::load(auth_path).unwrap_or_default();
-    let _cookie = auth::apply_cookie_args(&mut cmd, &auth, tools, url)
+    let _cookie = auth::apply_cookie_args(&mut cmd, &auth, tools, url, false)
         .await
         .map_err(|_| Error::Auth)?;
     media.apply(&mut cmd);

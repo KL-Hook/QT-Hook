@@ -256,7 +256,7 @@ async fn read_ytdlp(
     let mut cmd = crate::downloader(tools)
         .await
         .map_err(|_| PlaylistError::new("playlist_unavailable"))?;
-    let _cookie = crate::auth::apply_cookie_args(&mut cmd, auth, tools, url)
+    let _cookie = crate::auth::apply_cookie_args(&mut cmd, auth, tools, url, false)
         .await
         .map_err(|_| PlaylistError::new("playlist_unavailable"))?;
     crate::apply_site_args(&mut cmd, url);

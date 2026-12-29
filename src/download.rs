@@ -193,6 +193,7 @@ fn OptionsFields(close: RwSignal<bool>, saving: RwSignal<bool>) -> impl IntoView
     let rate = RwSignal::new(d.get("rate").to_string());
     let settings = RwSignal::new(Value::Null);
     let browsers = RwSignal::new(Value::Null);
+    let pasted_cookie = RwSignal::new(String::new());
     let load_failed = RwSignal::new(false);
     spawn_local(async move {
         match call(
@@ -218,8 +219,14 @@ fn OptionsFields(close: RwSignal<bool>, saving: RwSignal<bool>) -> impl IntoView
         let Ok(rate) = rate.get().parse::<u32>() else {
             return;
         };
-        let request =
+        let mut request =
             json!({"action":"options","folder":folder.get(),"rate":rate,"settings":settings.get()});
+        if request["settings"]["mode"] == "file" {
+            let text = pasted_cookie.get();
+            if !text.trim().is_empty() {
+                request["pasted_cookie"] = Value::String(text);
+            }
+        }
         saving.set(true);
         spawn_local(async move {
             let success = d.execute(request).await;
@@ -234,7 +241,7 @@ fn OptionsFields(close: RwSignal<bool>, saving: RwSignal<bool>) -> impl IntoView
         <fieldset class="settings-fields" disabled=move||saving.get()>
             <div class="dialog-fields">
                 <label class="wide">{p.text("设置下载位置","Download location")}<input required prop:value=move||folder.get() on:input=move|e|folder.set(event_target_value(&e))/></label>
-                <download_auth::Auth settings=settings browsers=browsers/>
+                <download_auth::Auth settings=settings browsers=browsers pasted_cookie=pasted_cookie/>
                 <label class="settings-rate">{p.text("下载限速（MiB/s，0 不限）","Speed limit (MiB/s, 0 unlimited)")}<input required type="number" min="0" max="4294967295" prop:value=move||rate.get() on:input=move|e|rate.set(event_target_value(&e))/></label>
             </div>
         </fieldset>

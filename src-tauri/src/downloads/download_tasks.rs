@@ -326,9 +326,10 @@ async fn resolve_preview(
     auth: &DownloadAuthSettings,
     slots: &Semaphore,
     pending: &Pending<'_>,
+    force_cookie_refresh: bool,
 ) -> PreviewResult {
     let key = pending.0;
-    if let Some(preview) = cached(key) {
+    if !force_cookie_refresh && let Some(preview) = cached(key) {
         return Ok(preview);
     }
     pending
@@ -338,10 +339,10 @@ async fn resolve_preview(
             let Ok(_permit) = slots.acquire().await else {
                 return Err(Error::Queue);
             };
-            if let Some(preview) = cached(key) {
+            if !force_cookie_refresh && let Some(preview) = cached(key) {
                 return Ok(preview);
             }
-            let result = video::probe(url, tools, auth, |metadata| {
+            let result = video::probe(url, tools, auth, force_cookie_refresh, |metadata| {
                 pending.1.metadata.send_if_modified(|current| {
                     if current.as_ref() == Some(&metadata) {
                         return false;
@@ -367,6 +368,7 @@ pub(super) fn spawn_preview(
     tools: PathBuf,
     auth: DownloadAuthSettings,
     slots: Arc<Semaphore>,
+    force_cookie_refresh: bool,
 ) {
     // 原页面信号改为进程级任务列表；探测仅弱引用列表，避免持有整个服务。
     let target = Arc::downgrade(tasks);
@@ -384,7 +386,8 @@ pub(super) fn spawn_preview(
             let pending = Pending::new(&key);
             let mut updates = pending.1.metadata.subscribe();
             updates.mark_changed();
-            let result = resolve_preview(&url, &tools, &auth, &slots, &pending);
+            let result =
+                resolve_preview(&url, &tools, &auth, &slots, &pending, force_cookie_refresh);
             tokio::pin!(result);
             let result = loop {
                 tokio::select! {

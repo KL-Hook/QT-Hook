@@ -16,15 +16,15 @@
 
 ## 安装
 
-在 [GitHub Releases](https://github.com/KL-Hook/QT-Hook/releases) 选择与你的系统和处理器匹配的安装包：
+在 [GitHub Releases](https://github.com/KL-Hook/QT-Hook/releases) 打开已公开的版本，从 **Assets** 选择与你的系统和处理器匹配的安装包。下表是 `v0.1.3` 工作流计划生成的产物，不代表已经公开；下载时以所选版本的实际附件为准。
 
-| 系统 | x64（Intel / AMD） | ARM64 |
+| 平台 | 安装包 | 如何选择 |
 | --- | --- | --- |
-| Windows | `.exe`、`.msi`，或解压后直接运行的免安装 `.zip` | `.exe` |
-| macOS | Intel 版 `.dmg` | Apple 芯片版 `.dmg` |
-| Linux | `.deb`、`.rpm` 或 `.AppImage` | `.deb` |
+| Windows x64 | `.exe`、`.msi` | 一般选 EXE；系统需安装 WebView2 Runtime |
+| macOS ARM64 | `.dmg` | 适用于 Apple 芯片的 Mac，不适用于 Intel Mac |
+| Linux x64 | `.deb`、`.rpm`、`.AppImage` | Ubuntu / Debian 选 DEB，Fedora 选 RPM；AppImage 需允许执行 |
 
-Ubuntu / Debian 用户也可以在下载目录使用 `sudo apt install ./实际文件名.deb` 安装。Windows 免安装包仍需要系统提供 WebView2。
+此工作流不生成 Windows ARM64、Linux ARM64、Intel Mac 安装包或 Windows 免安装 ZIP。如果没有匹配的附件，请参考[从源码运行](#从源码运行)。GitHub 自动生成的 **Source code** 压缩包不是安装包。Ubuntu / Debian 用户可在下载目录执行 `sudo apt install ./实际文件名.deb`，将文件名替换为下载的文件。
 
 ## 快速上手
 
@@ -80,3 +80,9 @@ cargo tauri build
 ```
 
 Linux 上若只需构建 Debian 安装包，可执行 `cargo tauri build --bundles deb`。
+
+## 发布流程
+
+推送到 `main` 会触发代码检查。要试装，可在 [GitHub Actions](https://github.com/KL-Hook/QT-Hook/actions/workflows/release.yml) 手动运行 `Desktop packages`，完成后从该次运行的 **Artifacts** 下载安装包；手动运行不会创建 Release 草稿。
+
+准备发行时，先确保 [Tauri 配置](src-tauri/tauri.conf.json)和[桌面 Cargo 包](src-tauri/Cargo.toml)的版本一致，并同步 [Cargo.lock](Cargo.lock)，再为该提交推送同版本标签（如 `v0.1.3`）。代码检查和打包都成功后，工作流会创建草稿或补齐现有草稿的附件。维护者核对附件并试装后，再手动公开。

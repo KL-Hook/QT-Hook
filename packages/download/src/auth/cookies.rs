@@ -7,13 +7,60 @@ use std::{
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
-#[cfg(target_os = "linux")]
-use std::{io::Write, path::PathBuf, process::Stdio, sync::Mutex, time::Duration};
 use tempfile::NamedTempFile;
 use tokio::process::Command;
 use url::Url;
 
 const MAX_COOKIE_BYTES: u64 = 8 * 1024 * 1024;
+
+pub(super) fn validate_pasted_cookie(text: &str) -> Result<&str, &'static str> {
+    let invalid = "download_auth_invalid_file";
+    if text.len() as u64 > MAX_COOKIE_BYTES || text.contains('\0') {
+        return Err(invalid);
+    }
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    let mut lines = text.lines();
+    let header = lines.next().ok_or(invalid)?.trim_end();
+    if !header.eq_ignore_ascii_case("# Netscape HTTP Cookie File") && header != "# HTTP Cookie File"
+    {
+        return Err(invalid);
+    }
+    let mut found = false;
+    for line in lines {
+        let line = match line.strip_prefix("#HttpOnly_") {
+            Some(row) => row,
+            None if line.starts_with('#') || line.trim().is_empty() => continue,
+            None => line,
+        };
+        let fields: Vec<_> = line.split('\t').collect();
+        let [
+            domain,
+            include_subdomains,
+            path,
+            secure,
+            expiry,
+            name,
+            _value,
+        ] = fields.as_slice()
+        else {
+            return Err(invalid);
+        };
+        if domain.is_empty()
+            || !path.starts_with('/')
+            || name.is_empty()
+            || !matches!(*include_subdomains, "TRUE" | "FALSE")
+            || !matches!(*secure, "TRUE" | "FALSE")
+            || expiry.parse::<u64>().is_err()
+        {
+            return Err(invalid);
+        }
+        found = true;
+    }
+    if !found {
+        return Err(invalid);
+    }
+    Ok(text)
+}
 
 pub(super) fn open_cookie_file(path: &Path) -> Result<BufReader<File>, &'static str> {
     let mut file = BufReader::new(File::open(path).map_err(|_| "download_auth_invalid_file")?);
@@ -140,12 +187,14 @@ pub async fn apply_cookie_args(
     settings: &DownloadAuthSettings,
     tools: &Path,
     url: &Url,
+    force_cookie_refresh: bool,
 ) -> Result<Option<NamedTempFile>, &'static str> {
     match settings.mode {
         CookieMode::Off => Ok(None),
         CookieMode::Browser => {
             if crate::playlist::is_bilibili_host(url)
-                && let Some(jar) = super::jar::bilibili_jar(settings, tools, false).await
+                && let Some(jar) =
+                    super::jar::bilibili_jar(settings, tools, force_cookie_refresh).await
             {
                 command.arg("--cookies").arg(jar);
                 return Ok(None);
@@ -169,198 +218,6 @@ pub async fn apply_cookie_args(
 }
 
 #[cfg(target_os = "linux")]
-const SECRETSTORAGE_SHIM: &str = r#"try:
-    from gi.repository import Gio, GLib
-except Exception as error:
-    raise ImportError(f"secretstorage shim unavailable: {error}")
-
-_SERVICE = "org.freedesktop.secrets"
-_ROOT = "/org/freedesktop/secrets"
-
-
-def _call(bus, path, interface, method, parameters, reply):
-    return bus.call_sync(
-        _SERVICE, path, interface, method, parameters, reply,
-        Gio.DBusCallFlags.NONE, 5000, None,
-    )
-
-
-class _Connection:
-    def __init__(self, bus, session):
-        self.bus = bus
-        self.session = session
-
-    def close(self):
-        pass
-
-
-class _Item:
-    def __init__(self, connection, path):
-        self.connection = connection
-        self.path = path
-
-    def get_label(self):
-        return _call(
-            self.connection.bus, self.path,
-            "org.freedesktop.DBus.Properties", "Get",
-            GLib.Variant("(ss)", ("org.freedesktop.Secret.Item", "Label")),
-            GLib.VariantType.new("(v)"),
-        ).unpack()[0]
-
-    def get_secret(self):
-        secret = _call(
-            self.connection.bus, self.path,
-            "org.freedesktop.Secret.Item", "GetSecret",
-            GLib.Variant("(o)", (self.connection.session,)),
-            GLib.VariantType.new("((oayays))"),
-        ).unpack()[0]
-        return bytes(secret[2])
-
-
-class _Collection:
-    def __init__(self, connection, path):
-        self.connection = connection
-        self.path = path
-
-    def get_all_items(self):
-        properties = _call(
-            self.connection.bus, self.path,
-            "org.freedesktop.DBus.Properties", "GetAll",
-            GLib.Variant("(s)", ("org.freedesktop.Secret.Collection",)),
-            GLib.VariantType.new("(a{sv})"),
-        ).unpack()[0]
-        return [_Item(self.connection, path) for path in properties.get("Items", [])]
-
-
-def dbus_init():
-    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-    _, session = _call(
-        bus, _ROOT, "org.freedesktop.Secret.Service", "OpenSession",
-        GLib.Variant("(sv)", ("plain", GLib.Variant("s", ""))),
-        GLib.VariantType.new("(vo)"),
-    ).unpack()
-    return _Connection(bus, session)
-
-
-def get_default_collection(connection):
-    collection = _call(
-        connection.bus, _ROOT, "org.freedesktop.Secret.Service", "ReadAlias",
-        GLib.Variant("(s)", ("default",)),
-        GLib.VariantType.new("(o)"),
-    ).unpack()[0]
-    return _Collection(connection, collection)
-"#;
-
-#[cfg(target_os = "linux")]
-struct ShimCache {
-    interpreter: PathBuf,
-    directory: PathBuf,
-    result: Option<PathBuf>,
-}
-
-#[cfg(target_os = "linux")]
-static PYTHON_SHIMS: Mutex<Vec<ShimCache>> = Mutex::new(Vec::new());
-
-#[cfg(target_os = "linux")]
-fn find_executable(executable: &Path) -> Option<PathBuf> {
-    if executable.components().count() > 1 || executable.is_absolute() {
-        return executable.is_file().then(|| executable.to_path_buf());
-    }
-    let mut directories: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).collect())
-        .unwrap_or_default();
-    for directory in ["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"] {
-        let directory = PathBuf::from(directory);
-        if !directories.contains(&directory) {
-            directories.push(directory);
-        }
-    }
-    directories
-        .into_iter()
-        .map(|directory| directory.join(executable))
-        .find(|path| path.is_file())
-}
-
-#[cfg(target_os = "linux")]
-fn python_interpreter(executable: &Path) -> Option<PathBuf> {
-    let file = File::open(executable).ok()?;
-    let mut line = String::new();
-    BufReader::new(file).take(256).read_line(&mut line).ok()?;
-    let mut parts = line.strip_prefix("#!")?.split_whitespace();
-    let first = parts.next()?;
-    let interpreter = if Path::new(first)
-        .file_name()
-        .is_some_and(|name| name == "env")
-    {
-        parts.next()?
-    } else {
-        first
-    };
-    Some(PathBuf::from(interpreter))
-}
-
-#[cfg(target_os = "linux")]
-fn write_shim(directory: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(directory)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(directory, fs::Permissions::from_mode(0o700));
-    }
-    let path = directory.join("secretstorage.py");
-    if fs::read(&path).is_ok_and(|existing| existing == SECRETSTORAGE_SHIM.as_bytes()) {
-        return Ok(());
-    }
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    file.write_all(SECRETSTORAGE_SHIM.as_bytes())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o600))?;
-    }
-    file.persist(&path).map_err(|error| error.error)?;
-    Ok(())
-}
-
-/// Linux 上 yt-dlp 脚本缺少 secretstorage 时，提供基于 Gio 的最小实现以解密浏览器 Cookie。
-#[cfg(target_os = "linux")]
-pub(crate) async fn python_shim(executable: &Path, root: &Path) -> Option<PathBuf> {
-    let interpreter = python_interpreter(&find_executable(executable)?)?;
-    let directory = root.join("pycookies");
-    if let Ok(cache) = PYTHON_SHIMS.lock()
-        && let Some(entry) = cache
-            .iter()
-            .find(|entry| entry.interpreter == interpreter && entry.directory == directory)
-    {
-        return entry.result.clone();
-    }
-    let status = tokio::time::timeout(
-        Duration::from_secs(5),
-        Command::new(&interpreter)
-            .args(["-c", "import secretstorage"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status(),
-    )
-    .await
-    .ok()
-    .and_then(Result::ok);
-    let result = if status.is_some_and(|status| status.success()) {
-        None
-    } else {
-        write_shim(&directory).ok().map(|()| directory.clone())
-    };
-    if let Ok(mut cache) = PYTHON_SHIMS.lock() {
-        cache.push(ShimCache {
-            interpreter,
-            directory,
-            result: result.clone(),
-        });
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,28 +261,6 @@ mod tests {
             cookie_header_from_text(&filtered, "bilibili.com").as_deref(),
             Some("SESSDATA=abc; bili_jct=xyz")
         );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn resolves_python_shebang_interpreter() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let direct = dir.path().join("yt-dlp");
-        fs::write(&direct, "#!/usr/bin/python3\nprint(1)\n")?;
-        assert_eq!(
-            python_interpreter(&direct).as_deref(),
-            Some(Path::new("/usr/bin/python3"))
-        );
-        let env = dir.path().join("yt-dlp-env");
-        fs::write(&env, "#!/usr/bin/env python3\n")?;
-        assert_eq!(
-            python_interpreter(&env).as_deref(),
-            Some(Path::new("python3"))
-        );
-        let binary = dir.path().join("yt-dlp-bin");
-        fs::write(&binary, [0x7f, b'E', b'L', b'F'])?;
-        assert_eq!(python_interpreter(&binary), None);
-        Ok(())
     }
 
     #[test]

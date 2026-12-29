@@ -5,17 +5,16 @@ mod jar;
 
 pub use browser::{BrowserProfile, DetectedBrowser, detect_browsers};
 pub use cookies::apply_cookie_args;
-#[cfg(target_os = "linux")]
-pub(crate) use cookies::python_shim;
 pub use jar::{
     CookieIssue, bilibili_cookie_header, bilibili_cookie_header_with_issue,
-    refresh_bilibili_cookie, refresh_bilibili_cookie_with_issue,
+    bilibili_cookie_header_with_issue_force, refresh_bilibili_cookie,
+    refresh_bilibili_cookie_with_issue,
 };
 
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
@@ -250,6 +249,53 @@ pub fn save(
     save_options(path, settings, None)
 }
 
+pub fn save_options_with_pasted_cookie(
+    path: &Path,
+    previous: &DownloadAuthSettings,
+    mut settings: DownloadAuthSettings,
+    destination: Destination,
+    pasted_cookie: Option<&str>,
+) -> Result<DownloadAuthSettings, &'static str> {
+    let directory = path.parent().ok_or(STORAGE)?.join("imported-cookies");
+    let invalid = "download_auth_invalid_file";
+    let imported = if let Some(text) = pasted_cookie {
+        if settings.mode != CookieMode::File {
+            return Err(invalid);
+        }
+        let text = cookies::validate_pasted_cookie(text)?;
+        fs::create_dir_all(&directory).map_err(|_| STORAGE)?;
+        let mut file = tempfile::Builder::new()
+            .prefix("cookie-")
+            .suffix(".txt")
+            .tempfile_in(&directory)
+            .map_err(|_| STORAGE)?;
+        file.write_all(text.as_bytes()).map_err(|_| STORAGE)?;
+        file.as_file().sync_all().map_err(|_| STORAGE)?;
+        settings.cookie_file = Some(file.path().to_owned());
+        Some(file.into_temp_path())
+    } else {
+        if settings.mode == CookieMode::File {
+            settings.cookie_file.clone_from(&previous.cookie_file);
+        }
+        None
+    };
+    let saved = save_options(path, settings, Some(destination))?;
+    if let Some(mut file) = imported {
+        file.disable_cleanup(true);
+    }
+    if let Some(old) = previous.cookie_file.as_ref()
+        && Some(old) != saved.cookie_file.as_ref()
+        && old.parent() == Some(directory.as_path())
+        && old
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("cookie-") && name.ends_with(".txt"))
+    {
+        let _ = fs::remove_file(old);
+    }
+    Ok(saved)
+}
+
 pub fn save_options(
     path: &Path,
     mut settings: DownloadAuthSettings,
@@ -328,6 +374,63 @@ mod tests {
             assert!(save(&path, DownloadAuthSettings::default()).is_err());
             assert_eq!(fs::read_to_string(&path)?, bad);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pasted_cookie_replaces_only_after_successful_save() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("download-auth.json");
+        let previous = DownloadAuthSettings::default();
+        let settings = DownloadAuthSettings {
+            mode: CookieMode::File,
+            ..Default::default()
+        };
+        let destination = Destination {
+            folder: dir.path().display().to_string(),
+            rate: 0,
+            prevent_sleep: false,
+            notify_download: false,
+        };
+        let text = "# Netscape HTTP Cookie File\n#HttpOnly_.example.test\tTRUE\t/\tTRUE\t0\tdemo\tfixture-value\n";
+        let saved = save_options_with_pasted_cookie(
+            &path,
+            &previous,
+            settings.clone(),
+            destination.clone(),
+            Some(text),
+        )?;
+        let first = saved.cookie_file.as_ref().ok_or("missing cookie path")?;
+        assert_eq!(fs::read_to_string(first)?, text);
+        assert!(!fs::read_to_string(&path)?.contains("fixture-value"));
+        assert_eq!(load(&path)?, saved);
+        assert_eq!(
+            save_options_with_pasted_cookie(
+                &path,
+                &saved,
+                settings.clone(),
+                destination.clone(),
+                None,
+            )?,
+            saved
+        );
+        assert!(
+            save_options_with_pasted_cookie(
+                &path,
+                &saved,
+                settings.clone(),
+                destination.clone(),
+                Some("Cookie: demo=invalid"),
+            )
+            .is_err()
+        );
+        assert_eq!(load(&path)?, saved);
+        assert!(first.exists());
+        let replacement =
+            save_options_with_pasted_cookie(&path, &saved, settings, destination, Some(text))?;
+        assert_ne!(replacement.cookie_file, saved.cookie_file);
+        assert!(!first.exists());
         Ok(())
     }
 

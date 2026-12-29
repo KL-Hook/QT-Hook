@@ -199,14 +199,16 @@ pub async fn probe(
     link: &str,
     tools: &Path,
     auth: &DownloadAuthSettings,
+    force_cookie_refresh: bool,
     mut on_metadata: impl FnMut(VideoMetadata) + Send,
 ) -> Result<VideoPreview, Error> {
     let url = crate::parse_link(link)?;
-    let native = crate::bilibili::probe(&url, tools, auth, &mut on_metadata).await;
+    let native =
+        crate::bilibili::probe(&url, tools, auth, force_cookie_refresh, &mut on_metadata).await;
     match native {
         Some(preview) if !crate::bilibili::limited_quality(&preview) => Ok(preview),
         native => {
-            let fallback = probe_fallback(&url, tools, auth).await;
+            let fallback = probe_fallback(&url, tools, auth, force_cookie_refresh).await;
             match (native, fallback) {
                 (Some(native), Ok(fallback)) => Ok(higher_quality(native, fallback)),
                 (Some(native), Err(_))
@@ -244,9 +246,10 @@ async fn probe_fallback(
     url: &Url,
     tools: &Path,
     auth: &DownloadAuthSettings,
+    force_cookie_refresh: bool,
 ) -> Result<VideoPreview, Error> {
     let mut cmd = crate::downloader(tools).await?;
-    let _cookie = crate::auth::apply_cookie_args(&mut cmd, auth, tools, url)
+    let _cookie = crate::auth::apply_cookie_args(&mut cmd, auth, tools, url, force_cookie_refresh)
         .await
         .map_err(|_| Error::Auth)?;
     crate::apply_site_args(&mut cmd, url);
