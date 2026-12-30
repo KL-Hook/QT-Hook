@@ -225,20 +225,18 @@ pub async fn probe(
     let result = match native {
         Some(preview) if !crate::bilibili::limited_quality(&preview) => Ok(preview),
         native => {
-            let browser_issue = diagnostics.native_cookie_issue.filter(|issue| {
-                auth.mode == crate::auth::CookieMode::Browser && issue.blocks_browser_retry()
-            });
-            let result = if browser_issue.is_some() {
-                probe_fallback(&url, tools, &DownloadAuthSettings::default(), false).await
-            } else {
-                probe_fallback(&url, tools, auth, force_cookie_refresh).await
-            };
-            let fallback = result.map(|mut preview| {
-                if browser_issue.is_some() {
-                    preview.cookie_issue = browser_issue;
-                }
-                preview
-            });
+            let browser_issue = diagnostics.native_cookie_issue;
+            let fallback = probe_fallback(&url, tools, auth, force_cookie_refresh)
+                .await
+                .map(|mut preview| {
+                    if let Some(issue) = browser_issue
+                        && auth.mode == crate::auth::CookieMode::Browser
+                        && crate::bilibili::limited_quality(&preview)
+                    {
+                        preview.cookie_issue = Some(issue);
+                    }
+                    preview
+                });
             diagnostics.fallback_outcome = Some(match &fallback {
                 Ok(p) if p.heights.is_empty() && p.formats.is_empty() => "no_formats",
                 Ok(_) if browser_issue.is_some() => "anonymous",

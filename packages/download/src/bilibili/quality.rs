@@ -39,11 +39,7 @@ pub(super) async fn probe(
         None => Some(false),
         Some(header) => nav_login(&client, header).await,
     };
-    if auth.mode == CookieMode::Browser
-        && login == Some(false)
-        && !(cfg!(windows)
-            && (force_cookie_refresh || issue.is_some_and(CookieIssue::blocks_browser_retry)))
-    {
+    if auth.mode == CookieMode::Browser && login == Some(false) {
         let (fresh, fresh_issue) =
             crate::auth::refresh_bilibili_cookie_with_issue(auth, tools).await;
         if let Some(fresh) = fresh
