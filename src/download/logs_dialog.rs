@@ -373,12 +373,12 @@ fn cookie_status(p: Prefs, event: &Value, key: &str) -> Option<String> {
     let code = event[key].as_str()?;
     let label = match code {
         "Decrypt" => p.text(
-            "浏览器 Cookie 无法解密",
-            "Browser Cookie could not be decrypted",
+            "浏览器 Cookie 无法解密，请改用「粘贴 Cookie」",
+            "Browser Cookie could not be decrypted; switch to Paste cookie",
         ),
         "Locked" => p.text(
-            "Cookie 数据库无法复制",
-            "Cookie database could not be copied",
+            "Cookie 数据库无法复制，请完全退出浏览器后重试",
+            "Cookie database could not be copied; quit the browser completely and retry",
         ),
         "MissingProfile" => p.text("找不到 Cookie 数据库", "Cookie database not found"),
         "Failed" => p.text("Cookie 读取失败", "Could not read Cookie"),

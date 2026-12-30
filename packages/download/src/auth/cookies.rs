@@ -110,6 +110,47 @@ fn imports_plain_json_and_rejects_unsupported_exports() -> Result<(), &'static s
     Ok(())
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn imported_cookie_reaches_preview_and_downloader() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("测试 Cookie.txt");
+    let settings = DownloadAuthSettings {
+        mode: CookieMode::File,
+        cookie_file: Some(path.clone()),
+        ..Default::default()
+    };
+    let netscape = "# Netscape HTTP Cookie File\r\n#HttpOnly_.bilibili.com\tTRUE\t/\tTRUE\t0\tSESSDATA\ttest\r\n";
+    let json = r#"[{"domain":".bilibili.com","path":"/","name":"SESSDATA","value":"test","secure":true,"httpOnly":true,"session":true}]"#;
+    let url = Url::parse("https://www.bilibili.com/")?;
+    for input in [netscape, json] {
+        let jar = validate_pasted_cookie(input)?;
+        fs::write(&path, jar.as_bytes())?;
+        assert_eq!(
+            super::jar::bilibili_cookie_header(&settings, dir.path(), &url)
+                .await
+                .as_deref(),
+            Some("SESSDATA=test")
+        );
+        let mut command = Command::new("yt-dlp");
+        let copy = apply_cookie_args(&mut command, &settings, dir.path(), &url, false)
+            .await?
+            .ok_or("missing cookie copy")?;
+        let args: Vec<_> = command.as_std().get_args().collect();
+        assert_eq!(
+            args,
+            [std::ffi::OsStr::new("--cookies"), copy.path().as_os_str()]
+        );
+        assert_eq!(fs::read(&copy)?, jar.as_bytes());
+        let copy_path = copy.path().to_owned();
+        drop(copy);
+        assert!(!copy_path.exists());
+        assert!(path.exists());
+    }
+    Ok(())
+}
+
 fn validate_netscape(text: &str) -> Result<&str, &'static str> {
     let invalid = INVALID_COOKIE;
     let mut lines = text.lines();
@@ -287,7 +328,8 @@ pub async fn apply_cookie_args(
         CookieMode::Browser => {
             if crate::playlist::is_bilibili_host(url) {
                 let (jar, issue) =
-                    super::jar::bilibili_jar_with_issue(settings, tools, force_cookie_refresh).await;
+                    super::jar::bilibili_jar_with_issue(settings, tools, force_cookie_refresh)
+                        .await;
                 if let Some(jar) = jar {
                     command.arg("--cookies").arg(jar);
                     return Ok(None);
@@ -306,7 +348,10 @@ pub async fn apply_cookie_args(
                 .as_ref()
                 .ok_or("download_auth_file_required")?;
             open_cookie_file(path)?;
-            let copy = NamedTempFile::new().map_err(|_| "download_auth_storage")?;
+            let copy = tempfile::Builder::new()
+                .suffix(".txt")
+                .tempfile()
+                .map_err(|_| "download_auth_storage")?;
             fs::copy(path, copy.path()).map_err(|_| "download_auth_invalid_file")?;
             command.arg("--cookies").arg(copy.path());
             Ok(Some(copy))

@@ -69,7 +69,9 @@ fn classify_export_issue(stderr: &str) -> Option<CookieIssue> {
     if text.contains("could not copy") && text.contains("cookie") && text.contains("database") {
         return Some(CookieIssue::Locked);
     }
-    if text.contains("could not find") && text.contains("cookies database") {
+    if (text.contains("could not find") || text.contains("no such file"))
+        && (text.contains("cookies database") || text.contains("cookie database"))
+    {
         return Some(CookieIssue::MissingProfile);
     }
     if text.contains("failed to load cookies") || text.contains("failed to read cookies") {
@@ -179,9 +181,14 @@ fn inspect_jar(path: &Path) -> Option<(Duration, LoginState)> {
     Some((age, bilibili_login_state(&text)))
 }
 
+fn usable_cache_after_failure(path: &Path, ttl: Duration) -> Option<PathBuf> {
+    inspect_jar(path)
+        .filter(|(age, state)| *age < ttl && matches!(state, LoginState::LoggedIn { .. }))
+        .map(|_| path.to_owned())
+}
+
 fn has_cookie_lines(jar: &str) -> bool {
-    jar.lines()
-        .any(|line| !line.trim().is_empty() && !line.starts_with('#'))
+    jar.lines().any(|line| cookie_fields(line).is_some())
 }
 
 fn newest_modified(path: &Path) -> Option<SystemTime> {
@@ -247,8 +254,12 @@ pub(super) async fn bilibili_jar_with_issue(
     tools: &Path,
     force: bool,
 ) -> (Option<PathBuf>, Option<CookieIssue>) {
-    let Ok(selector) = browser_selector(settings, &detect_browsers()) else {
-        return (None, Some(CookieIssue::Failed));
+    let selector = match browser_selector(settings, &detect_browsers()) {
+        Ok(selector) => selector,
+        Err("download_auth_invalid_profile" | "download_auth_browser_unavailable") => {
+            return (None, Some(CookieIssue::MissingProfile));
+        }
+        Err(_) => return (None, Some(CookieIssue::Failed)),
     };
     let key = format!("bilibili.com|{selector}");
     let path = jar_path(&key);
@@ -317,9 +328,10 @@ pub(super) async fn bilibili_jar_with_issue(
     if cfg!(windows) && !matches!(state, LoginState::LoggedIn { .. }) {
         let issue = export_failure(issue, status.is_some_and(|status| status.success()));
         if let Some(issue) = issue {
-            let usable_cache = inspect_jar(&path)
-                .is_some_and(|(_, state)| matches!(state, LoginState::LoggedIn { .. }));
-            return (usable_cache.then_some(path), Some(issue));
+            return (
+                usable_cache_after_failure(&path, settings.cookie_ttl()),
+                Some(issue),
+            );
         }
     }
     if !has_cookie_lines(&filtered)
@@ -428,9 +440,11 @@ mod tests {
                 CookieIssue::Locked,
             ),
             (
-                "ERROR: could not find Edge cookies database",
+                "ERROR: could not find Edge cookie database",
                 CookieIssue::MissingProfile,
             ),
+            ("WARNING: App-Bound Encryption", CookieIssue::Decrypt),
+            ("ERROR: Failed to read cookies", CookieIssue::Failed),
         ] {
             assert_eq!(
                 export_failure(classify_export_issue(message), false),
@@ -440,6 +454,22 @@ mod tests {
         }
         assert!(!CookieIssue::NotLoggedIn.blocks_browser_retry());
         assert!(!CookieIssue::LoginUnknown.blocks_browser_retry());
+    }
+
+    #[test]
+    fn failed_refresh_keeps_only_usable_cached_login() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("cache.txt");
+        let jar = "# Netscape HTTP Cookie File\n#HttpOnly_.bilibili.com\tTRUE\t/\tTRUE\t0\tSESSDATA\ttest\n";
+        fs::write(&path, jar)?;
+        assert!(has_cookie_lines(jar));
+        assert_eq!(
+            usable_cache_after_failure(&path, Duration::from_secs(60)),
+            Some(path.clone())
+        );
+        assert_eq!(usable_cache_after_failure(&path, Duration::ZERO), None);
+        assert_eq!(fs::read_to_string(&path)?, jar);
+        Ok(())
     }
 
     #[test]
