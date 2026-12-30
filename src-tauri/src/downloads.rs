@@ -77,7 +77,7 @@ pub(crate) enum Action {
         value: String,
     },
     Open {
-        id: u64,
+        id: Option<u64>,
     },
 }
 #[derive(Deserialize, Clone, Copy)]
@@ -463,16 +463,24 @@ pub(crate) async fn download_action(
             return Ok(json!({"settings":settings,"browsers":browsers}));
         }
         if let Action::Open { id } = request {
-            let folder = d
-                .tasks
-                .lock()
-                .map_err(|_| Error::Queue)?
-                .iter()
-                .find(|t| t.id == id)
-                .ok_or(Error::Folder)?
-                .job
-                .directory
-                .clone();
+            let folder = if let Some(id) = id {
+                d.tasks
+                    .lock()
+                    .map_err(|_| Error::Queue)?
+                    .iter()
+                    .find(|t| t.id == id)
+                    .ok_or(Error::Folder)?
+                    .job
+                    .directory
+                    .clone()
+            } else {
+                let folder = PathBuf::from(&d.destination.folder);
+                if !folder.is_absolute() {
+                    return Err(Error::Folder);
+                }
+                std::fs::create_dir_all(&folder).map_err(|_| Error::Folder)?;
+                folder
+            };
             if !folder.is_dir() {
                 return Err(Error::Folder);
             }

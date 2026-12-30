@@ -1,6 +1,6 @@
 [package]
 name = "qt-hook"
-version = "0.1.3"
+version = "0.1.4"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2024"
@@ -39,6 +39,7 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2.5.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+tauri = { version = "2.13", features = ["linux-ksni"] }
 gio = "0.18"
 
 [lints]

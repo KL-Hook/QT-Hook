@@ -5,6 +5,7 @@ use leptos_router::{
     hooks::use_location,
     path,
 };
+use std::cell::Cell;
 
 const PAGES: [(&str, &str, &str, &str); 5] = [
     (
@@ -59,6 +60,12 @@ fn Shell() -> impl IntoView {
     let controls = desktop();
     let main = NodeRef::<leptos::html::Main>::new();
     if controls {
+        let startup_sent = Cell::new(false);
+        Effect::new(move |_| {
+            if (p.info.with(|v| !v.is_null()) || p.error.get()) && !startup_sent.replace(true) {
+                notify_frontend_ready();
+            }
+        });
         // 只有前台模式需要路由信息；切页不启动或销毁原生采样服务。
         let monitor_visible = Memo::new(move |_| path.get() == "/monitor");
         Effect::new(move |_| {
@@ -89,7 +96,6 @@ fn Shell() -> impl IntoView {
     <nav aria-label=move ||p.text("主导航","Main navigation")>{PAGES.into_iter().enumerate().map(|(i,(url,zh,en,d))|view!{<a href=url class:active=move ||active()==i aria-current=move ||(active()==i).then_some("page")>{icon(d)}{move ||p.text(zh,en)}</a>}).collect_view()}</nav></aside>
     <div class="titlebar"><button title=toggle aria-label=toggle aria-expanded=move ||(!collapsed.get()).to_string() on:click=move |_|collapsed.update(|x|*x = !*x)>{icon("M3 4h18v16H3z M9 4v16")}</button>
     <h1 data-tauri-drag-region="">{move ||{let item=PAGES[active()];p.text(item.1,item.2)}}</h1>
-    {move ||(path.get()=="/settings").then(||view!{<span>{env!("CARGO_PKG_VERSION")}</span>})}
     {controls.then(||view!{<div class="window-controls">{[("minimize","最小化","Minimize","M5 12h14"),("toggleMaximize","最大化","Maximize","M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"),("close","关闭","Close","M18 6 6 18M6 6l12 12")].into_iter().map(|(action,zh,en,d)|view!{<button class="window-control" class:window-control-close=action=="close" aria-label=move ||p.text(zh,en) title=move ||p.text(zh,en) on:click=move |_|window_action(action)>{icon(d)}</button>}).collect_view()}</div>})}</div>
     <main node_ref=main>
     {move ||if p.info.with(|v|v["protected"]==true){Some(p.text("配置加载失败，已使用默认设置。原配置文件受保护。","Could not load settings. Defaults were used. The original file is protected."))}else if p.error.get(){Some(p.text("保存失败，设置未更改。请检查配置目录权限。","Could not save preferences. Check permissions."))}else{None}.map(|msg|view!{<p role="alert">{msg}</p>})}

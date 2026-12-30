@@ -131,22 +131,20 @@ fn Card(tool: Tool) -> impl IntoView {
     let data=t.inventory.read();let row=if media{&data.media}else{&data.yt};
     let busy=t.busy.get();let scan=busy.is_some_and(|(_,a)|a==Action::Scan);let checking=busy==Some((tool,Action::Check));let installing=busy==Some((tool,Action::Install));
     let managed=!row.preferred_system&&row.managed.is_some();
-    let active=if managed{&row.managed}else{&row.system};
     let wait=p.text("检测中…","Checking…");let missing=if scan{wait}else{p.text("未检测到","Unavailable")};
-    let usage=p.text("使用中","In use");let use_label=p.text("使用","Use");
-    let hint=p.text("可手动选择托管版或系统版；下载和预览会使用当前选中的来源。安装不会修改系统 PATH。","Choose managed or system tools. Downloads and previews use the selected source. Installation leaves PATH unchanged.");
+    let usage=||view!{<span class="dep-active" role="img" aria-label=p.text("使用中","In use") title=p.text("使用中","In use")><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></span>};let use_label=p.text("使用","Use");
     let install=if row.invalid.is_some(){p.text("修复","Repair")}else if row.managed.is_none(){p.text("下载并切换","Download and switch")}else{p.text("更新","Update")};
     let note=t.note.get().filter(|(id,_)|*id==tool);
     view!{
     <div class="dep-head">
     <svg class="dep-logo" class:media=media viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=path/></svg>
-    <div><div class="dep-line"><h2>{name}</h2>{active.clone().filter(|_|!scan).map(|v|view!{<span class="dep-chip dep-info" title=hint>{v}</span>})}</div>
+    <div><div class="dep-line"><h2>{name}</h2></div>
     <div class="dep-info">{if media{p.text("用于处理和合并媒体文件","Processes and merges media files")}else{p.text("视频下载引擎","Video download engine")}}</div></div>
     <button class="dep-refresh" aria-label=refresh title=refresh disabled=locked on:click=move |_|run(Action::Scan)><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15-6l3 3m0-6v6h-6m6 3a9 9 0 0 1-15 6l-3-3m0 6v-6h6"/></svg></button></div>
     <div class="dep-line dep-managed">
     <span>{if media{p.text("应用管理版","Managed")}else{p.text("稳定版","Stable")}}</span>
     <span class="dep-info">{if scan{wait.to_owned()}else{row.managed.clone().unwrap_or_else(||p.text("未安装","Not installed").into())}}</span>
-    {(managed&&!scan).then(||view!{<span class="dep-active" title=hint>{usage}</span>})}
+    {(managed&&!scan).then(usage)}
     <div class="dep-line dep-controls">
     {if installing{view!{<Progress name=name/>}.into_any()}else{view!{
     {(row.managed.is_some()&&!managed).then(||view!{<button disabled=locked on:click=move |_|run(Action::Managed)>{use_label}</button>})}
@@ -160,7 +158,7 @@ fn Card(tool: Tool) -> impl IntoView {
     </div>
     <div class="dep-system"><div class="dep-line"><span>{p.text("系统版","System")}</span>
     <span class="dep-info">{if scan{wait.into()}else{row.system.clone().unwrap_or_else(||missing.into())}}</span>
-    {(!scan&&!managed&&row.system.is_some()).then(||view!{<span class="dep-active" title=hint>{usage}</span>})}
+    {(!scan&&!managed&&row.system.is_some()).then(usage)}
     {media.then(||view!{<span class="dep-info">"· FFprobe "{if scan{wait.into()}else{data.probe.clone().unwrap_or_else(||missing.into())}}</span>})}
     {(!row.preferred_system&&row.system.is_some()&&!scan).then(||view!{<button class="dep-use" disabled=locked on:click=move |_|run(Action::System)>{use_label}</button>})}</div>
     <span class="dep-info dep-source" title=p.text("从 GitHub 的 yt-dlp 和 FFmpeg-Builds 获取发布包，校验 SHA-256 后启用。需要 curl，解压需要 tar。","Releases from yt-dlp and FFmpeg-Builds on GitHub are verified with SHA-256. Requires curl and tar for archives.")>{repo}</span></div>

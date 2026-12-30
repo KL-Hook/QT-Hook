@@ -46,6 +46,38 @@ pub async fn call(cmd: &str, args: Value) -> Result<Value, JsValue> {
     let args = args.serialize(&serde_wasm_bindgen::Serializer::json_compatible())?;
     Ok(serde_wasm_bindgen::from_value(invoke(cmd, args).await?)?)
 }
+// 首屏已挂载后同步背景；隐藏的 WebView 不保证执行动画帧回调。
+#[wasm_bindgen(inline_js = r#"
+export async function revealWorkspace() {
+    const workspace = document.querySelector('.workspace');
+    if (!workspace) return;
+    const bg = getComputedStyle(workspace).backgroundColor;
+    document.documentElement.style.backgroundColor = bg;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext('2d');
+    let background = null;
+    if (ctx) {
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, 1, 1);
+        background = Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3));
+    }
+    await window.__TAURI__.core.invoke('frontend_ready', { background });
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = revealWorkspace)]
+    async fn reveal_workspace() -> Result<(), JsValue>;
+}
+
+pub fn notify_frontend_ready() {
+    spawn_local(async {
+        if reveal_workspace().await.is_err() {
+            leptos::logging::error!("无法通知桌面端显示首屏");
+        }
+    });
+}
+
 pub fn desktop() -> bool {
     js_sys::Reflect::has(&window(), &"__TAURI__".into()).unwrap_or(false)
 }

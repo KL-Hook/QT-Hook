@@ -136,7 +136,10 @@ fn can_hide(settings: Settings, active: bool) -> bool {
     active && settings.show_tray && settings.close_to_tray
 }
 
-fn show_window(app: &AppHandle) {
+pub(crate) fn show_window(app: &AppHandle) {
+    if crate::defer_startup_focus(app) {
+        return;
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         if window.show().is_ok() {

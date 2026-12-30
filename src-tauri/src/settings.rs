@@ -17,7 +17,6 @@ pub(crate) struct Preferences(Arc<Mutex<Store>>);
 use std::collections::BTreeSet;
 
 impl Preferences {
-    #[cfg(desktop)]
     pub(crate) fn current(&self) -> Option<Settings> {
         self.0.lock().ok().map(|store| store.current)
     }
@@ -123,9 +122,6 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     if settings.always_on_top {
         window.set_always_on_top(true)?;
-    }
-    if settings.start_minimized {
-        window.minimize()?;
     }
     qt_hook_download::set_proxy(effective_proxy(settings.proxy));
     crate::sampling::setup(

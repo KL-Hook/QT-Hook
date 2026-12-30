@@ -137,7 +137,7 @@ pub fn DownloadPage() -> impl IntoView {
         checked.set(Default::default())
     };
     view! {<article class="download">
-    <form on:submit=move|e|{e.prevent_default();d.preview(1)}>
+    <form class="download-composer" aria-label=move||p.text("添加下载","Add download") on:submit=move|e|{e.prevent_default();d.preview(1)}>
     <div class="add-line"><div class="url-field"><input required aria-label=move||p.text("视频链接","Video URL") placeholder=move||p.text("添加视频链接...","Add video URL...") prop:value=move||d.url.get() disabled=move||d.busy.get() on:input=move|e|d.url.set(event_target_value(&e))/></div>
     <button class="primary" disabled=move||!ready()||d.busy.get()||d.url.get().trim().is_empty()>{move||if d.busy.get(){p.text("读取中…","Loading…")}else{p.text("添加","Add")}}</button></div>
     <div class="media-options"><div class="switch-mode">{[(false,"视频","Video"),(true,"音频","Audio")].into_iter().map(|(a,z,en)|view!{<button type="button" aria-pressed=move||(d.audio.get()==a).to_string() on:click=move|_|d.audio.set(a)>{move||p.text(z,en)}</button>}).collect_view()}</div>
@@ -145,20 +145,30 @@ pub fn DownloadPage() -> impl IntoView {
     <label><select aria-label=move||p.text("最高画质","Max quality") disabled=move||d.audio.get() on:change=move|e|d.height.set(event_target_value(&e).parse().ok())><option value="best">{move||p.text("最佳画质","Best quality")}</option>{[4320,2160,1440,1080,720,480,360].into_iter().map(|h|view!{<option value=h selected=d.height.get_untracked()==Some(h)>{format!("{h}p")}</option>}).collect_view()}</select></label></div>
     {move||{let msg=if !desktop(){p.text("请在桌面应用中下载","Open the desktop app to download")}else if d.get("protected")==true{p.text("无法读取下载任务，已保留原文件。本次任务不会保存。","Cannot read saved tasks. This session will not be saved.")}else if d.get("write_error")==true{p.text("无法保存下载任务，请检查磁盘空间和写入权限。","Cannot save tasks. Check disk space and write permissions.")}else{match d.error.get().as_str(){""=>"","Link"=>p.text("请检查视频链接或网络连接","Check the URL or connection"),"Auth"=>p.text("需要登录 Cookie，请检查下载设置","Sign-in cookies required. Check download options."),"Folder"=>p.text("请检查下载目录和限速","Check download folder and rate"),_=>p.text("操作失败，请重试","Operation failed. Retry.")}};(!msg.is_empty()).then(||view!{<span role="alert">{msg}</span>})}}
     </form>
-    <div class="status-tabs">{[("全部","All"),("等待中","Queued"),("下载中","Running"),("已完成","Completed"),("失败","Failed"),("已取消","Cancelled")].into_iter().enumerate().map(|(i,(z,en))|view!{<button aria-pressed=move||(tab.get()==i).to_string() on:click=move|_|{tab.set(i);options.set(false);checked.set(Default::default())}>{move||format!("{} {}",p.text(z,en),list(&d.get("tasks")).iter().filter(|t|i==0||group(t)==i).count())}</button>}).collect_view()}
-    <button on:click=toggle_select>{move||if selecting.get(){p.text("完成","Done")}else{p.text("选择","Select")}}</button></div>
+    <section class="download-queue" aria-label=move||p.text("下载队列","Download queue")>
+    <div class="queue-toolbar"><div class="status-tabs" role="group" aria-label=move||p.text("按状态筛选","Filter by status")>{[
+        ("全部","All","m3 8 9-5 9 5-9 5-9-5Zm0 4 9 5 9-5M3 16l9 5 9-5"),
+        ("等待中","Queued","M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2"),
+        ("进行中","Running","M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"),
+        ("已完成","Completed","M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 12l3 3 5-6"),
+        ("失败","Failed","M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v6m0 3h.01"),
+        ("已取消","Cancelled","M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 8l8 8m0-8-8 8"),
+    ].into_iter().enumerate().map(|(i,(z,en,path))|view!{<button type="button" aria-pressed=move||(tab.get()==i).to_string() on:click=move|_|{tab.set(i);options.set(false);checked.set(Default::default())}><task_card::ActionIcon path=path/><span>{move||p.text(z,en)}</span><span class="queue-count">{move||list(&d.get("tasks")).iter().filter(|t|i==0||group(t)==i).count()}</span></button>}).collect_view()}
+    </div><button class="queue-select" type="button" aria-pressed=move||selecting.get().to_string() on:click=toggle_select><task_card::ActionIcon path="m3 7 2 2 4-4m3 2h9M3 15l2 2 4-4m3 2h9"/>{move||if selecting.get(){p.text("完成","Done")}else{p.text("选择","Select")}}</button></div>
     <div class="job-list">
-    {move||view!{
     {move||visible.get().is_empty().then(||view!{<p class="job-hint">{if desktop()&&!ready(){p.text("加载中…","Loading…")}else{p.text("暂无下载任务","No downloads yet")}}</p>})}
     <For each=move||visible.get() key=|id|*id children=move|id|view!{<task_card::Card id=id selecting=selecting checked=checked/>}/>
-    }}</div>
-    <footer>{move||if selecting.get(){view!{
-    <button on:click=move|_|checked.set(visible.get().into_iter().collect())>{p.text("全选","Select all")}</button>
+    </div>
+    </section>
+    <footer class="download-toolbar">{move||if selecting.get(){view!{
+    <span class="queue-selection-count" aria-live="polite">{move||format!("{} {}",p.text("已选","Selected"),checked.with(BTreeSet::len))}</span>
+    <button disabled=move||visible.with(Vec::is_empty) on:click=move|_|checked.set(visible.get().into_iter().collect())>{p.text("全选","Select all")}</button>
     {[("pause","暂停","Pause"),("resume","恢复","Resume"),("cancel","取消","Cancel"),("retry","重试","Retry"),("remove","移除","Remove")].into_iter().map(|(op,z,en)|view!{<button disabled=move||checked.with(BTreeSet::is_empty) on:click=move|_|{d.operate(checked.get().into_iter().collect(),op);checked.set(Default::default())}>{p.text(z,en)}</button>}).collect_view()}
     }.into_any()}else{view!{
-    <button disabled=move||!ready() on:click=move|_|{d.error.set(String::new());options.set(true)}>{move||p.text("下载设置","Download options")}</button>
-    <button disabled=move||!ready() on:click=move|_|logs_open.set(true)>{move||p.text("任务日志","Task logs")}</button>
-    <button class="primary" disabled=move||!list(&d.get("tasks")).iter().any(|t|matches!(t["status"].as_str(),Some("waiting"|"running"))) on:click=move|_|d.send(json!({"action":"pause","paused":!paused()}))>{move||if paused(){p.text("开始下载","Start downloads")}else{p.text("全部暂停","Pause all")}}</button>}.into_any()}}</footer>
+    <button class="toolbar-action" type="button" disabled=move||!ready() on:click=move|_|d.send(json!({"action":"open"}))><task_card::ActionIcon path="M3 19V6h6l2 2h9v3M3 19l4-8h15l-4 8Z"/>{move||p.text("下载目录","Download folder")}</button>
+    <button class="toolbar-action" type="button" disabled=move||!ready() on:click=move|_|{d.error.set(String::new());options.set(true)}><task_card::ActionIcon path="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM17 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"/>{move||p.text("下载设置","Download settings")}</button>
+    <button class="toolbar-action" type="button" disabled=move||!ready() on:click=move|_|logs_open.set(true)><task_card::ActionIcon path="M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h4"/>{move||p.text("日志","Logs")}</button>
+    <button class="primary" type="button" disabled=move||!list(&d.get("tasks")).iter().any(|t|matches!(t["status"].as_str(),Some("waiting"|"running"))) on:click=move|_|d.send(json!({"action":"pause","paused":!paused()}))>{move||if paused(){view!{<task_card::ActionIcon path="m8 4 13 8-13 8Z"/>}}else{view!{<task_card::ActionIcon path="M9 5v14m6-14v14"/>}}}{move||if paused(){p.text("开始下载","Start downloads")}else{p.text("全部暂停","Pause all")}}</button>}.into_any()}}</footer>
     <Options close=options/>
     <logs_dialog::LogsDialog open=logs_open/>
     <playlist_dialog::Playlist/>

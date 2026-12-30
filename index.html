@@ -6,9 +6,24 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <link rel="icon" href="/public/assets/icon.png" />
     <title>QT-Hook</title>
+    <style>
+      :root { color-scheme: light dark; background: light-dark(#fff, #0b0b0b); }
+      #startup-notice { position: fixed; inset: 0; display: grid; place-content: center; gap: .4rem; text-align: center; font: 14px system-ui, sans-serif; }
+      #startup-notice small { opacity: .72; }
+      #startup-timeout { display: none; }
+      :root[data-startup-timeout] #startup-loading { display: none; }
+      :root[data-startup-timeout] #startup-timeout { display: block; }
+      body:has(.workspace) #startup-notice { display: none; }
+    </style>
     <link data-trunk rel="css" href="styles.css" />
     <link data-trunk rel="copy-dir" href="public" />
     <link data-trunk rel="rust" data-wasm-opt="z" />
   </head>
-  <body></body>
+  <body>
+    <div id="startup-notice" role="status">
+      <strong>QT-Hook</strong>
+      <small id="startup-loading">正在启动… / Starting…</small>
+      <small id="startup-timeout">界面加载超时，请稍候或重新打开应用。<br>Loading timed out. Wait or reopen the app.</small>
+    </div>
+  </body>
 </html>

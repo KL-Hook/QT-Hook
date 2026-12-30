@@ -25,7 +25,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libgtk-3-dev libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev
+            librsvg2-dev libxdo-dev libdbus-1-dev
       - name: 准备 Rust
         run: |
           rustup update stable

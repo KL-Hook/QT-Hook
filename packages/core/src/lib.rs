@@ -207,8 +207,8 @@ pub struct WindowSize {
 impl Default for WindowSize {
     fn default() -> Self {
         Self {
-            width: 920,
-            height: 600,
+            width: 1179,
+            height: 689,
         }
     }
 }

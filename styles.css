@@ -1,12 +1,5 @@
 @import url('/public/assets/main.css');
-.download .job-controls{display:flex;justify-content:flex-end;flex-wrap:wrap;max-width:40%;gap:2px}
-.download .job-controls button{display:grid;place-items:center;inline-size:30px;block-size:30px;padding:0}
-.download .job-controls .remove-task{order:1}
-.download{padding-inline:12px}
-.download footer{margin-inline:-12px;padding-inline:12px}
-.download .job-list{min-height:0;margin-inline:-6px;padding-inline:2px}
-.download .job > input[type=checkbox],.download .entry > input[type=checkbox]{width:auto;flex:none;margin:0}
-.download .job-title{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.download .entry > input[type=checkbox]{width:auto;flex:none;margin:0}
 .workspace dialog.download-settings{width:min(600px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 24px);padding:0;margin:auto;background:var(--rail);overflow:hidden}
 .workspace dialog.download-settings[open]{display:flex;flex-direction:column}
 .download dialog.download-settings form.download-options{display:flex;flex-direction:column;min-height:0}
@@ -43,7 +36,7 @@
 .log-event.event-merge .log-event-dot,.log-event.event-audio .log-event-dot{background:var(--accent)}
 .log-event.event-error{color:var(--danger)}
 .playlist-entries .entry:has(input:checked) .entry-title{color:var(--accent);font-weight:600}
-@media (max-width:650px){.download .job{gap:6px;padding:8px}.download footer{gap:4px}.download footer button{padding-inline:7px}.download .job-controls{max-width:35%}}
+@media (max-width:650px){.download .download-toolbar{gap:4px}.download .download-toolbar button{padding-inline:7px}}
 .dependencies{display:grid;gap:16px;margin:-4px -8px 0}
 .dependencies section{min-width:0;padding:16px;background:var(--rail);border:1px solid var(--line);border-radius:18px;font-size:14px}
 .dep-head,.dep-line{display:flex;align-items:center;gap:12px}
@@ -53,8 +46,7 @@
 .dependencies h2{margin:0;font-size:16px;font-weight:600;color:var(--text)}
 .dep-line{flex-wrap:wrap;gap:4px 8px;min-width:0}
 .dep-info,.dep-progress{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
-.dep-chip,.dep-active{padding:0 8px;border-radius:20px;background:var(--hover);font-size:12px}
-.dep-active{background:var(--selected,var(--hover));white-space:nowrap}
+.dep-active{display:inline-flex;align-items:center;color:#008054;color:light-dark(#008054,#64dba6)}
 .dep-managed{padding:12px 8px;min-height:53px;border-bottom:1px solid var(--line)}
 .dep-system{padding:16px 8px 10px}
 .dep-controls,.dep-refresh,.dep-use{margin-left:auto;justify-content:flex-end}
@@ -101,5 +93,5 @@ dialog::backdrop{background:#0006}
 .settings-sheet form > [role=alert]{margin:0;padding:0 20px 12px}
 [role=alert]{color:var(--danger)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-@media(max-width:720px){aside{width:154px;padding-inline:8px}header{gap:6px;padding-inline:4px}.brand-logo{width:32px}.preferences section{padding-inline:10px}.preferences .row{padding-inline:2px;gap:6px}.titlebar{gap:3px;padding-inline:5px}main:has(.preferences){padding:12px}.titlebar .window-control{width:28px}nav a{overflow-wrap:anywhere}nav svg{min-width:18px}}
+@media(max-width:720px){aside header{gap:6px;padding-inline:4px}.brand-logo{width:32px}.preferences section{padding-inline:10px}.preferences .row{padding-inline:2px;gap:6px}.titlebar{gap:3px;padding-inline:5px}main:has(.preferences){padding:12px}.titlebar .window-control{width:28px}nav a{overflow-wrap:anywhere}nav svg{min-width:18px}}
 @media(prefers-reduced-motion:reduce){*,*::before{transition:none!important;animation:none!important}}
