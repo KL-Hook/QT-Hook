@@ -25,7 +25,7 @@ const ANONYMOUS_RETRY: Duration = Duration::from_secs(5 * 60);
 const DB_MTIME_TOLERANCE: Duration = Duration::from_secs(1);
 
 /// B 站登录状态或播放权限提示。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum CookieIssue {
     /// 浏览器加密的 Cookie 无法解密（Windows 上新版 Edge/Chrome 常见）。
     Decrypt,
@@ -40,6 +40,16 @@ pub enum CookieIssue {
     PreviewOnly,
     Restricted,
     LoginUnknown,
+}
+
+impl CookieIssue {
+    pub(crate) fn blocks_browser_retry(self) -> bool {
+        cfg!(windows)
+            && matches!(
+                self,
+                Self::Decrypt | Self::Locked | Self::MissingProfile | Self::Failed
+            )
+    }
 }
 
 /// 根据 yt-dlp 输出判断浏览器 Cookie 导出失败的原因。
@@ -66,6 +76,10 @@ fn classify_export_issue(stderr: &str) -> Option<CookieIssue> {
         return Some(CookieIssue::Failed);
     }
     None
+}
+
+fn export_failure(issue: Option<CookieIssue>, success: bool) -> Option<CookieIssue> {
+    issue.or((!success).then_some(CookieIssue::Failed))
 }
 
 fn state_issue(state: LoginState) -> Option<CookieIssue> {
@@ -228,15 +242,7 @@ fn store_jar(key: String, text: &str) -> Option<PathBuf> {
 }
 
 /// B 站临时文件在配置有效期内复用；登录 Cookie 临近过期、缺失或浏览器已更新 Cookie 时自动重新导出。
-pub(super) async fn bilibili_jar(
-    settings: &DownloadAuthSettings,
-    tools: &Path,
-    force: bool,
-) -> Option<PathBuf> {
-    bilibili_jar_with_issue(settings, tools, force).await.0
-}
-
-async fn bilibili_jar_with_issue(
+pub(super) async fn bilibili_jar_with_issue(
     settings: &DownloadAuthSettings,
     tools: &Path,
     force: bool,
@@ -307,6 +313,15 @@ async fn bilibili_jar_with_issue(
     let issue = classify_export_issue(&String::from_utf8_lossy(&stderr));
     let text = fs::read_to_string(&raw_path).unwrap_or_default();
     let filtered = filter_cookie_jar(&text, "bilibili.com");
+    let state = bilibili_login_state(&filtered);
+    if cfg!(windows) && !matches!(state, LoginState::LoggedIn { .. }) {
+        let issue = export_failure(issue, status.is_some_and(|status| status.success()));
+        if let Some(issue) = issue {
+            let usable_cache = inspect_jar(&path)
+                .is_some_and(|(_, state)| matches!(state, LoginState::LoggedIn { .. }));
+            return (usable_cache.then_some(path), Some(issue));
+        }
+    }
     if !has_cookie_lines(&filtered)
         && !status.is_some_and(|status| status.success())
         && path.is_file()
@@ -317,8 +332,10 @@ async fn bilibili_jar_with_issue(
             .unwrap_or(None);
         return (Some(path), issue.or(previous));
     }
-    let state = bilibili_login_state(&filtered);
     let stored = store_jar(key, &filtered);
+    if cfg!(windows) && stored.is_none() {
+        return (None, Some(CookieIssue::Failed));
+    }
     let issue = match state {
         LoginState::LoggedIn { .. } => None,
         LoginState::Anonymous | LoginState::Expired => issue.or(Some(CookieIssue::NotLoggedIn)),
@@ -399,6 +416,31 @@ pub async fn refresh_bilibili_cookie_with_issue(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn separates_export_failure_from_success_without_login() {
+        assert_eq!(export_failure(None, true), None);
+        assert_eq!(export_failure(None, false), Some(CookieIssue::Failed));
+        for (message, issue) in [
+            ("ERROR: Failed to decrypt with DPAPI", CookieIssue::Decrypt),
+            (
+                "ERROR: Could not copy Edge cookie database",
+                CookieIssue::Locked,
+            ),
+            (
+                "ERROR: could not find Edge cookies database",
+                CookieIssue::MissingProfile,
+            ),
+        ] {
+            assert_eq!(
+                export_failure(classify_export_issue(message), false),
+                Some(issue)
+            );
+            assert_eq!(issue.blocks_browser_retry(), cfg!(windows));
+        }
+        assert!(!CookieIssue::NotLoggedIn.blocks_browser_retry());
+        assert!(!CookieIssue::LoginUnknown.blocks_browser_retry());
+    }
 
     #[test]
     fn detects_login_state_and_cookie_expiry() {

@@ -5,7 +5,7 @@ mod download_tasks;
 mod link;
 #[cfg(test)]
 mod tests;
-use download_tasks::Task;
+use download_tasks::{ProbeTrigger, Task};
 use qt_hook_download::{
     Error, Queue, State,
     auth::{self, CookieIssue, Destination},
@@ -38,6 +38,8 @@ pub(crate) struct Downloads {
     saved: Vec<download_store::SavedTask>,
     revision: u64,
     view: Value,
+    /// 最近一次认证/设置保存失败的具体原因码，供前端区分格式错误与存储失败。
+    auth_error: Option<&'static str>,
 }
 #[derive(Deserialize)]
 pub(crate) struct Item {
@@ -125,6 +127,7 @@ impl Downloads {
             write_failed: false,
             revision: 0,
             view: Value::Null,
+            auth_error: None,
         }
     }
     fn pause(&mut self, paused: bool) {
@@ -133,7 +136,8 @@ impl Downloads {
     }
     fn apply(&mut self, request: Action) -> Result<(), Error> {
         let path = self.root.join("download-auth.json");
-        let mut probes: Vec<(u64, bool)> = vec![];
+        self.auth_error = None;
+        let mut probes: Vec<(u64, bool, ProbeTrigger)> = vec![];
         match request {
             Action::Read | Action::ReadOptions | Action::Logs { .. } => (),
             Action::Open { .. } => return Err(Error::Folder),
@@ -162,7 +166,10 @@ impl Downloads {
                     destination.clone(),
                     pasted_cookie.as_deref(),
                 )
-                .map_err(|_| Error::Auth)?;
+                .map_err(|reason| {
+                    self.auth_error = Some(reason);
+                    Error::Auth
+                })?;
                 self.destination = destination;
                 if saved != previous {
                     download_tasks::invalidate_previews();
@@ -173,7 +180,7 @@ impl Downloads {
                             .map_err(|_| Error::Queue)?
                             .iter()
                             .filter(|t| !matches!(t.job.state(), State::Done | State::Cancelled))
-                            .map(|t| (t.id, refresh_browser_cookies)),
+                            .map(|t| (t.id, refresh_browser_cookies, ProbeTrigger::AuthChanged)),
                     );
                 }
             }
@@ -214,7 +221,7 @@ impl Downloads {
                         media.clone(),
                     )?;
                     let task = Task::new(job, entry.url, &media);
-                    probes.push((task.id, false));
+                    probes.push((task.id, false, ProbeTrigger::Added));
                     tasks.push(task);
                 }
             }
@@ -255,23 +262,23 @@ impl Downloads {
                             )?
                             .is_some()
                             {
-                                probes.push((id, true))
+                                probes.push((id, true, ProbeTrigger::DownloadRetry))
                             }
                         }
                         Operation::Probe if !matches!(state, State::Done | State::Cancelled) => {
-                            probes.push((id, true))
+                            probes.push((id, true, ProbeTrigger::ManualProbe))
                         }
                         _ => (),
                     }
                 }
             }
         }
-        if probes.iter().any(|(_, force)| *force) {
+        if probes.iter().any(|(_, force, _)| *force) {
             download_tasks::invalidate_previews();
         }
         if !probes.is_empty() {
             let auth = auth::load(&path).unwrap_or_default();
-            for (id, force_cookie_refresh) in probes {
+            for (id, force_cookie_refresh, trigger) in probes {
                 download_tasks::spawn_preview(
                     &self.tasks,
                     id,
@@ -279,6 +286,7 @@ impl Downloads {
                     auth.clone(),
                     self.slots.clone(),
                     force_cookie_refresh,
+                    trigger,
                 );
             }
         }
@@ -345,7 +353,7 @@ fn row(t: &Task) -> Value {
         None => None,
     };
     let max_height = t.heights.iter().copied().max();
-    json!({"id":t.id,"title":data.title,"format":t.format.label(),"quality":t.quality,"resolution":t.job.actual_resolution(),"duration":data.duration,"directory":t.job.directory,"created":t.created_at,"status":status,"speed":speed,"error":error,"percent":t.job.last_percent(),"preview":format!("{:?}",t.preview),"fallback":t.selection_fallback,"choice":choice,"automatic":t.automatic_format(),"formats":t.visible_formats(),"heights":t.heights,"max_height":max_height,"cookie_issue":cookie_issue,"editable":t.can_change_resolution(),"thumbnail":data.thumbnail.is_some(),"log_count":t.job.logs().len()})
+    json!({"id":t.id,"title":data.title,"format":t.format.label(),"quality":t.quality,"resolution":t.job.actual_resolution(),"duration":data.duration,"directory":t.job.directory,"created":t.created_at,"status":status,"speed":speed,"error":error,"percent":t.job.last_percent(),"preview":format!("{:?}",t.preview),"fallback":t.selection_fallback,"choice":choice,"automatic":t.automatic_format(),"formats":t.visible_formats(),"heights":t.heights,"max_height":max_height,"cookie_issue":cookie_issue,"editable":t.can_change_resolution(),"thumbnail":data.thumbnail.is_some(),"log_count":t.job.logs().len(),"diagnostic_revision":t.diagnostic_revision})
 }
 
 pub fn setup(app: &tauri::App, root: PathBuf) {
@@ -419,11 +427,11 @@ pub(crate) async fn download_action(
     app: tauri::AppHandle,
     state: tauri::State<'_, Service>,
     request: Action,
-) -> Result<Value, Error> {
+) -> Result<Value, String> {
     use tauri_plugin_opener::OpenerExt;
-    let state = state.inner().clone();
+    let service = state.inner().clone();
     tokio::task::spawn_blocking(move || {
-        let mut d = state.lock().map_err(|_| Error::Queue)?;
+        let mut d = service.lock().map_err(|_| Error::Queue)?;
         if let Action::Logs { id } = request {
             let tasks = d.tasks.lock().map_err(|_| Error::Queue)?;
             let t = tasks.iter().find(|t| t.id == id).ok_or(Error::Queue)?;
@@ -452,7 +460,7 @@ pub(crate) async fn download_action(
                 })
                 .map(|kind| json!({"kind": kind}))
                 .collect::<Vec<_>>();
-            return Ok(json!({"total": total, "limit": 120, "events": events}));
+            return Ok(json!({"total": total, "limit": 120, "events": events, "diagnostics": t.diagnostics, "diagnostics_limit": download_tasks::DIAGNOSTICS_LIMIT}));
         }
         if matches!(request, Action::ReadOptions) {
             let settings =
@@ -497,7 +505,17 @@ pub(crate) async fn download_action(
         Ok(json!({"revision":d.revision,"data":d.view}))
     })
     .await
-    .map_err(|_| Error::Queue)?
+    .map_err(|_| "Queue".to_owned())?
+    .map_err(|error| match error {
+        Error::Auth => state
+            .inner()
+            .lock()
+            .ok()
+            .and_then(|d| d.auth_error)
+            .unwrap_or("Auth")
+            .to_owned(),
+        other => format!("{other:?}"),
+    })
 }
 #[tauri::command]
 pub(crate) async fn download_playlist(

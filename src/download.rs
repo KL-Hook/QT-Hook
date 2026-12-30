@@ -143,7 +143,8 @@ pub fn DownloadPage() -> impl IntoView {
     <div class="media-options"><div class="switch-mode">{[(false,"视频","Video"),(true,"音频","Audio")].into_iter().map(|(a,z,en)|view!{<button type="button" aria-pressed=move||(d.audio.get()==a).to_string() on:click=move|_|d.audio.set(a)>{move||p.text(z,en)}</button>}).collect_view()}</div>
     <label class="format">{move||{let (formats,current)=if d.audio.get(){(vec!["Mp3","M4a","Opus"],d.audio_format)}else{(vec!["Mp4","Mkv"],d.video_format)};view!{<select aria-label=p.text("格式","Format") on:change=move|e|current.set(event_target_value(&e))>{formats.into_iter().map(|f|view!{<option value=f selected=current.get_untracked()==f>{f.to_uppercase()}</option>}).collect_view()}</select>}}}</label>
     <label><select aria-label=move||p.text("最高画质","Max quality") disabled=move||d.audio.get() on:change=move|e|d.height.set(event_target_value(&e).parse().ok())><option value="best">{move||p.text("最佳画质","Best quality")}</option>{[4320,2160,1440,1080,720,480,360].into_iter().map(|h|view!{<option value=h selected=d.height.get_untracked()==Some(h)>{format!("{h}p")}</option>}).collect_view()}</select></label></div>
-    {move||{let msg=if !desktop(){p.text("请在桌面应用中下载","Open the desktop app to download")}else if d.get("protected")==true{p.text("无法读取下载任务，已保留原文件。本次任务不会保存。","Cannot read saved tasks. This session will not be saved.")}else if d.get("write_error")==true{p.text("无法保存下载任务，请检查磁盘空间和写入权限。","Cannot save tasks. Check disk space and write permissions.")}else{match d.error.get().as_str(){""=>"","Link"=>p.text("请检查视频链接或网络连接","Check the URL or connection"),"Auth"=>p.text("需要登录 Cookie，请检查下载设置","Sign-in cookies required. Check download options."),"Folder"=>p.text("请检查下载目录和限速","Check download folder and rate"),_=>p.text("操作失败，请重试","Operation failed. Retry.")}};(!msg.is_empty()).then(||view!{<span role="alert">{msg}</span>})}}
+    {move||{let msg=if !desktop(){p.text("请在桌面应用中下载","Open the desktop app to download")}else if d.get("protected")==true{p.text("无法读取下载任务，已保留原文件。本次任务不会保存。","Cannot read saved tasks. This session will not be saved.")}else if d.get("write_error")==true{p.text("无法保存下载任务，请检查磁盘空间和写入权限。","Cannot save tasks. Check disk space and write permissions.")}else{match d.error.get().as_str(){""=>"","Link"=>p.text("请检查视频链接或网络连接","Check the URL or connection"),"Auth" => p.text("需要登录 Cookie，请检查下载设置","Sign-in cookies required. Check download options."),
+                            code if code.starts_with("download_auth_") => p.text("需要登录 Cookie，请检查下载设置","Sign-in cookies required. Check download options."),"Folder"=>p.text("请检查下载目录和限速","Check download folder and rate"),_=>p.text("操作失败，请重试","Operation failed. Retry.")}};(!msg.is_empty()).then(||view!{<span role="alert">{msg}</span>})}}
     </form>
     <section class="download-queue" aria-label=move||p.text("下载队列","Download queue")>
     <div class="queue-toolbar"><div class="status-tabs" role="group" aria-label=move||p.text("按状态筛选","Filter by status")>{[
@@ -266,12 +267,19 @@ fn OptionsFields(close: RwSignal<bool>, saving: RwSignal<bool>) -> impl IntoView
         </fieldset>
         <div class="settings-submit">
             {move||{
+                let code = d.error.get();
                 let message = if load_failed.get() {
                     p.text("无法读取 Cookie 设置。","Could not read cookie settings.")
                 } else {
-                    match d.error.get().as_str() {
+                    match code.as_str() {
                         "" => "",
                         "Folder" => p.text("请输入有效的绝对下载路径。","Enter a valid absolute download path."),
+                        "download_auth_invalid_file" => p.text("Cookie 内容无效：请粘贴明文 JSON 数组或带文件头的 Netscape 内容；HotCleaner 备份对象不能直接导入。","Invalid cookie text: paste a plain JSON array or Netscape text with its header; HotCleaner backup objects are not supported."),
+                        "download_auth_storage" => p.text("无法写入设置文件，请检查应用数据目录权限、磁盘空间或文件是否被占用。","Could not write settings; check the app data folder permissions, disk space, or a locked file."),
+                        "download_auth_file_required" => p.text("请选择 Cookie 文件或粘贴 Cookie 内容。","Choose a cookie file or paste cookie text."),
+                        "download_auth_browser_required" => p.text("请选择浏览器。","Choose a browser."),
+                        "download_auth_browser_unavailable" => p.text("所选浏览器不可用，请重新检测。","The selected browser is unavailable; detect again."),
+                        "download_auth_invalid_profile" => p.text("用户配置无效，请重新选择。","Invalid browser profile; choose again."),
                         _ => p.text("无法保存，请检查 Cookie 设置和目录权限。","Could not save. Check cookie settings and folder permissions."),
                     }
                 };

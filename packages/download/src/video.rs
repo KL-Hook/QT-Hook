@@ -195,20 +195,58 @@ struct RawFormat {
     ext: Option<String>,
 }
 
+#[derive(Clone, Default)]
+pub struct ProbeDiagnostics {
+    pub native_outcome: Option<&'static str>,
+    pub fallback_outcome: Option<&'static str>,
+    pub native_cookie_issue: Option<crate::auth::CookieIssue>,
+}
+
 pub async fn probe(
     link: &str,
     tools: &Path,
     auth: &DownloadAuthSettings,
     force_cookie_refresh: bool,
     mut on_metadata: impl FnMut(VideoMetadata) + Send,
-) -> Result<VideoPreview, Error> {
-    let url = crate::parse_link(link)?;
+) -> (Result<VideoPreview, Error>, ProbeDiagnostics) {
+    let mut diagnostics = ProbeDiagnostics::default();
+    let url = match crate::parse_link(link) {
+        Ok(url) => url,
+        Err(error) => return (Err(error), diagnostics),
+    };
     let native =
         crate::bilibili::probe(&url, tools, auth, force_cookie_refresh, &mut on_metadata).await;
-    match native {
+    diagnostics.native_cookie_issue = native.as_ref().and_then(|p| p.cookie_issue);
+    diagnostics.native_outcome = Some(match native.as_ref() {
+        None => "no_result",
+        Some(p) if crate::bilibili::limited_quality(p) => "limited",
+        Some(_) => "ready",
+    });
+    let result = match native {
         Some(preview) if !crate::bilibili::limited_quality(&preview) => Ok(preview),
         native => {
-            let fallback = probe_fallback(&url, tools, auth, force_cookie_refresh).await;
+            let browser_issue = diagnostics.native_cookie_issue.filter(|issue| {
+                auth.mode == crate::auth::CookieMode::Browser && issue.blocks_browser_retry()
+            });
+            let result = if browser_issue.is_some() {
+                probe_fallback(&url, tools, &DownloadAuthSettings::default(), false).await
+            } else {
+                probe_fallback(&url, tools, auth, force_cookie_refresh).await
+            };
+            let fallback = result.map(|mut preview| {
+                if browser_issue.is_some() {
+                    preview.cookie_issue = browser_issue;
+                }
+                preview
+            });
+            diagnostics.fallback_outcome = Some(match &fallback {
+                Ok(p) if p.heights.is_empty() && p.formats.is_empty() => "no_formats",
+                Ok(_) if browser_issue.is_some() => "anonymous",
+                Ok(_) => "ready",
+                Err(Error::Auth) => "auth_error",
+                Err(Error::Launcher) => "tool_error",
+                Err(_) => "failed",
+            });
             match (native, fallback) {
                 (Some(native), Ok(fallback)) => Ok(higher_quality(native, fallback)),
                 (Some(native), Err(_))
@@ -219,7 +257,8 @@ pub async fn probe(
                 (_, fallback) => fallback,
             }
         }
-    }
+    };
+    (result, diagnostics)
 }
 
 fn max_height(preview: &VideoPreview) -> Option<u16> {

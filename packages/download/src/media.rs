@@ -60,17 +60,23 @@ impl Media {
             (Some(height), false) => format!("[height<={height}]"),
             (None, _) => String::new(),
         };
-        let selector =
-            if let Some(format_id) = self.format_id.as_deref().filter(|id| !id.is_empty()) {
-                format!("{format_id}+ba/{format_id}/bv{height}+ba/b{height}")
-            } else {
-                match self.format {
-                    Format::Mp4 => format!(
-                        "bv{height}[ext=mp4]+ba[ext=m4a]/b{height}[ext=mp4]/bv{height}+ba/b{height}"
-                    ),
-                    _ => format!("bv{height}+ba/b{height}"),
-                }
-            };
+        // 最后允许高度未知的直链，但仍排除已知高度超过上限的格式。
+        let fallback = match (self.height, self.exact_height) {
+            (Some(height), false) => format!("/b[height<=?{height}]"),
+            _ => String::new(),
+        };
+        let selector = if let Some(format_id) =
+            self.format_id.as_deref().filter(|id| !id.is_empty())
+        {
+            format!("{format_id}+ba/{format_id}/bv{height}+ba/b{height}{fallback}")
+        } else {
+            match self.format {
+                Format::Mp4 => format!(
+                    "bv{height}[ext=mp4]+ba[ext=m4a]/b{height}[ext=mp4]/bv{height}+ba/b{height}{fallback}"
+                ),
+                _ => format!("bv{height}+ba/b{height}{fallback}"),
+            }
+        };
         let ext = self.format.ext();
         cmd.args([
             "-f",
@@ -197,9 +203,12 @@ mod tests {
         for (format, selector) in [
             (
                 Format::Mp4,
-                "bv[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv[height<=720]+ba/b[height<=720]",
+                "bv[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv[height<=720]+ba/b[height<=720]/b[height<=?720]",
             ),
-            (Format::Mkv, "bv[height<=720]+ba/b[height<=720]"),
+            (
+                Format::Mkv,
+                "bv[height<=720]+ba/b[height<=720]/b[height<=?720]",
+            ),
         ] {
             let media = Media {
                 format,
@@ -212,6 +221,19 @@ mod tests {
             assert_eq!(args[1], selector);
             assert!(args.contains(&format.ext().to_owned()));
         }
+    }
+
+    #[test]
+    fn height_cap_keeps_fallback_for_unknown_height() {
+        let media = Media {
+            format: Format::Mp4,
+            height: Some(1080),
+            format_id: None,
+            exact_height: false,
+        };
+        let selector = &args(media)[1];
+        assert!(selector.contains("b[height<=1080]"));
+        assert!(selector.ends_with("/b[height<=?1080]"));
     }
 
     #[test]

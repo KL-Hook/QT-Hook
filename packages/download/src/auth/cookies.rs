@@ -47,7 +47,9 @@ pub(super) fn validate_pasted_cookie(text: &str) -> Result<Cow<'_, str>, &'stati
         if host.is_empty()
             || !host.split('.').all(|label| {
                 !label.is_empty()
-                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
             })
             || !cookie.path.starts_with('/')
             || cookie.name.is_empty()
@@ -101,7 +103,10 @@ fn imports_plain_json_and_rejects_unsupported_exports() -> Result<(), &'static s
     let invalid = json.replace("\"test\"", r#""injected\tfield""#);
     assert!(validate_pasted_cookie(&invalid).is_err());
     assert!(validate_pasted_cookie("[]").is_err());
-    assert!(validate_pasted_cookie(r#"{"url":"https://example.com","version":2,"data":"opaque"}"#).is_err());
+    assert!(
+        validate_pasted_cookie(r#"{"url":"https://example.com","version":2,"data":"opaque"}"#)
+            .is_err()
+    );
     Ok(())
 }
 
@@ -280,12 +285,16 @@ pub async fn apply_cookie_args(
     match settings.mode {
         CookieMode::Off => Ok(None),
         CookieMode::Browser => {
-            if crate::playlist::is_bilibili_host(url)
-                && let Some(jar) =
-                    super::jar::bilibili_jar(settings, tools, force_cookie_refresh).await
-            {
-                command.arg("--cookies").arg(jar);
-                return Ok(None);
+            if crate::playlist::is_bilibili_host(url) {
+                let (jar, issue) =
+                    super::jar::bilibili_jar_with_issue(settings, tools, force_cookie_refresh).await;
+                if let Some(jar) = jar {
+                    command.arg("--cookies").arg(jar);
+                    return Ok(None);
+                }
+                if issue.is_some_and(super::CookieIssue::blocks_browser_retry) {
+                    return Err("download_auth_browser_read_failed");
+                }
             }
             let selector = browser_selector(settings, &detect_browsers())?;
             command.args(["--cookies-from-browser", &selector]);

@@ -39,7 +39,11 @@ pub(super) async fn probe(
         None => Some(false),
         Some(header) => nav_login(&client, header).await,
     };
-    if auth.mode == CookieMode::Browser && login == Some(false) {
+    if auth.mode == CookieMode::Browser
+        && login == Some(false)
+        && !(cfg!(windows)
+            && (force_cookie_refresh || issue.is_some_and(CookieIssue::blocks_browser_retry)))
+    {
         let (fresh, fresh_issue) =
             crate::auth::refresh_bilibili_cookie_with_issue(auth, tools).await;
         if let Some(fresh) = fresh
@@ -74,7 +78,9 @@ fn playback_issue(
     trial: bool,
 ) -> Option<CookieIssue> {
     match login {
-        Some(true) => trial.then_some(CookieIssue::Restricted),
+        Some(true) => issue
+            .filter(|issue| issue.blocks_browser_retry())
+            .or(trial.then_some(CookieIssue::Restricted)),
         Some(false) => issue.or(Some(CookieIssue::NotLoggedIn)),
         None => issue.or(Some(CookieIssue::LoginUnknown)),
     }

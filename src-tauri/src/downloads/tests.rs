@@ -27,6 +27,30 @@ async fn invalid_batch_does_not_leave_hidden_jobs() -> Result<(), Box<dyn StdErr
     Ok(())
 }
 
+#[tokio::test]
+async fn invalid_pasted_cookie_reports_specific_reason_code() -> Result<(), Box<dyn StdError>> {
+    let dir = tempfile::tempdir()?;
+    let mut service = Downloads::new(dir.path().to_owned());
+    let settings = qt_hook_download::auth::DownloadAuthSettings {
+        mode: qt_hook_download::auth::CookieMode::File,
+        ..Default::default()
+    };
+    let error = service
+        .apply(Action::Options {
+            folder: dir.path().display().to_string(),
+            rate: 0,
+            settings,
+            // HotCleaner 风格备份对象不是 Cookie JSON 数组，也不是 Netscape。
+            pasted_cookie: Some(
+                r#"{"url":"https://example.com","version":2,"data":"opaque"}"#.to_owned(),
+            ),
+        })
+        .unwrap_err();
+    assert_eq!(error, Error::Auth);
+    assert_eq!(service.auth_error, Some("download_auth_invalid_file"));
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires ffmpeg, yt-dlp and a loopback TCP listener"]

@@ -1,12 +1,13 @@
 //! 下载任务状态、后台清晰度探测与手动清晰度选择。
 use qt_hook_download::{
     Error, Job, State,
-    auth::{CookieIssue, DownloadAuthSettings},
+    auth::{Browser, CookieIssue, CookieMode, DownloadAuthSettings},
     media::{Format, Media},
-    video::{self, PreviewFormat, VideoMetadata, VideoPreview},
+    video::{self, PreviewFormat, ProbeDiagnostics, VideoMetadata, VideoPreview},
 };
+use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock,
@@ -20,6 +21,48 @@ const PREVIEW_TTL: Duration = Duration::from_secs(300);
 const PREVIEW_CACHE_LIMIT: usize = 32;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+pub(super) const DIAGNOSTICS_LIMIT: usize = 64;
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ProbeTrigger {
+    Added,
+    AuthChanged,
+    DownloadRetry,
+    ManualProbe,
+}
+
+#[derive(Clone, Serialize)]
+pub(super) struct Diagnostic {
+    at: String,
+    attempt: u64,
+    #[serde(flatten)]
+    event: DiagnosticEvent,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum DiagnosticEvent {
+    PreviewStarted {
+        trigger: ProbeTrigger,
+        auth_mode: CookieMode,
+        browser: Option<Browser>,
+        force_cookie_refresh: bool,
+    },
+    PreviewFinished {
+        source: &'static str,
+        elapsed_ms: u64,
+        outcome: &'static str,
+        cookie_issue: Option<CookieIssue>,
+        native_cookie_issue: Option<CookieIssue>,
+        error: Option<Error>,
+        format_count: usize,
+        max_height: Option<u16>,
+        native_outcome: Option<&'static str>,
+        fallback_outcome: Option<&'static str>,
+    },
+    PreviewCancelled,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PreviewState {
@@ -46,6 +89,8 @@ pub(super) struct Task {
     probe: Option<tokio::task::AbortHandle>,
     probe_generation: u64,
     metadata_revision: u64,
+    pub diagnostic_revision: u64,
+    pub diagnostics: VecDeque<Diagnostic>,
     pub preview: PreviewState,
 }
 
@@ -81,6 +126,8 @@ impl Task {
             probe: None,
             probe_generation: 0,
             metadata_revision: 0,
+            diagnostic_revision: 0,
+            diagnostics: VecDeque::new(),
             preview: PreviewState::Probing,
         }
     }
@@ -200,11 +247,24 @@ impl Task {
         self.metadata_revision += 1;
     }
 
+    fn record(&mut self, event: DiagnosticEvent) {
+        if self.diagnostics.len() == DIAGNOSTICS_LIMIT {
+            self.diagnostics.pop_front();
+        }
+        self.diagnostic_revision += 1;
+        self.diagnostics.push_back(Diagnostic {
+            at: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
+            attempt: self.probe_generation,
+            event,
+        });
+    }
+
     pub fn cancel_probe(&mut self) {
-        self.probe_generation += 1;
         if let Some(probe) = self.probe.take() {
             probe.abort();
+            self.record(DiagnosticEvent::PreviewCancelled);
         }
+        self.probe_generation += 1;
     }
 
     fn retry_preview(&mut self) {
@@ -283,10 +343,11 @@ fn store(url: &str, preview: &VideoPreview) {
 }
 
 type PreviewResult = Result<VideoPreview, Error>;
+type ResolvedPreview = (PreviewResult, ProbeDiagnostics, &'static str);
 
 struct Probe {
     metadata: watch::Sender<Option<VideoMetadata>>,
-    result: OnceCell<PreviewResult>,
+    result: OnceCell<ResolvedPreview>,
 }
 
 fn inflight() -> &'static Mutex<HashMap<String, Arc<Probe>>> {
@@ -327,38 +388,47 @@ async fn resolve_preview(
     slots: &Semaphore,
     pending: &Pending<'_>,
     force_cookie_refresh: bool,
-) -> PreviewResult {
+) -> ResolvedPreview {
     let key = pending.0;
     if !force_cookie_refresh && let Some(preview) = cached(key) {
-        return Ok(preview);
+        return (Ok(preview), ProbeDiagnostics::default(), "cache");
     }
-    pending
+    let mut ran = false;
+    let (result, diagnostics, source) = pending
         .1
         .result
         .get_or_init(|| async {
+            ran = true;
             let Ok(_permit) = slots.acquire().await else {
-                return Err(Error::Queue);
+                return (Err(Error::Queue), ProbeDiagnostics::default(), "queue");
             };
             if !force_cookie_refresh && let Some(preview) = cached(key) {
-                return Ok(preview);
+                return (Ok(preview), ProbeDiagnostics::default(), "cache");
             }
-            let result = video::probe(url, tools, auth, force_cookie_refresh, |metadata| {
-                pending.1.metadata.send_if_modified(|current| {
-                    if current.as_ref() == Some(&metadata) {
-                        return false;
-                    }
-                    *current = Some(metadata);
-                    true
-                });
-            })
-            .await;
+            let (result, diagnostics) =
+                video::probe(url, tools, auth, force_cookie_refresh, |metadata| {
+                    pending.1.metadata.send_if_modified(|current| {
+                        if current.as_ref() == Some(&metadata) {
+                            return false;
+                        }
+                        *current = Some(metadata);
+                        true
+                    });
+                })
+                .await;
             if let Ok(preview) = &result {
                 store(key, preview);
             }
-            result
+            (result, diagnostics, "live")
         })
         .await
-        .clone()
+        .clone();
+    let source = if !ran && source == "live" {
+        "shared"
+    } else {
+        source
+    };
+    (result, diagnostics, source)
 }
 
 /// 后台探测任务信息与清晰度；同一链接缓存 5 分钟，最多同时探测 3 个任务。
@@ -369,6 +439,7 @@ pub(super) fn spawn_preview(
     auth: DownloadAuthSettings,
     slots: Arc<Semaphore>,
     force_cookie_refresh: bool,
+    trigger: ProbeTrigger,
 ) {
     // 原页面信号改为进程级任务列表；探测仅弱引用列表，避免持有整个服务。
     let target = Arc::downgrade(tasks);
@@ -377,6 +448,13 @@ pub(super) fn spawn_preview(
         return;
     };
     task.retry_preview();
+    let started = Instant::now();
+    task.record(DiagnosticEvent::PreviewStarted {
+        trigger,
+        auth_mode: auth.mode,
+        browser: auth.browser.filter(|_| auth.mode == CookieMode::Browser),
+        force_cookie_refresh: force_cookie_refresh && auth.mode == CookieMode::Browser,
+    });
     let url = task.url.clone();
     let key = preview_key(&url, &auth);
     let generation = task.probe_generation;
@@ -417,6 +495,29 @@ pub(super) fn spawn_preview(
                 task.apply_metadata(metadata);
             }
             task.probe = None;
+            let (result, diagnostics, source) = result;
+            let preview = result.as_ref().ok();
+            let cookie_issue = preview.and_then(|p| p.cookie_issue);
+            let max_height = preview.and_then(|p| p.heights.iter().copied().max());
+            let format_count = preview.map_or(0, |p| p.formats.len());
+            let outcome = match preview {
+                None => "failed",
+                Some(_) if max_height.is_none() && format_count == 0 => "no_formats",
+                Some(_) if cookie_issue.is_some() => "limited",
+                Some(_) => "ready",
+            };
+            task.record(DiagnosticEvent::PreviewFinished {
+                source,
+                elapsed_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
+                outcome,
+                cookie_issue,
+                native_cookie_issue: diagnostics.native_cookie_issue,
+                error: result.as_ref().err().copied(),
+                format_count,
+                max_height,
+                native_outcome: diagnostics.native_outcome,
+                fallback_outcome: diagnostics.fallback_outcome,
+            });
             match result {
                 Ok(preview) => task.apply_preview(preview),
                 Err(Error::Auth) => task.preview = PreviewState::NeedsAuth,
@@ -441,6 +542,72 @@ fn active_probe(tasks: &mut [Task], id: u64, generation: u64, epoch: u64) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostics_are_bounded_and_only_serialize_safe_fields() -> Result<(), String> {
+        let (_runtime, mut task) = task(None)?;
+        task.url = "https://example.org/v?token=not-for-logs".into();
+        task.probe_generation = 1;
+        for _ in 0..DIAGNOSTICS_LIMIT {
+            task.record(DiagnosticEvent::PreviewCancelled);
+        }
+        task.probe_generation = 2;
+        task.record(DiagnosticEvent::PreviewFinished {
+            source: "live",
+            elapsed_ms: 123,
+            outcome: "limited",
+            cookie_issue: Some(CookieIssue::Decrypt),
+            native_cookie_issue: Some(CookieIssue::Decrypt),
+            error: None,
+            format_count: 2,
+            max_height: Some(480),
+            native_outcome: Some("limited"),
+            fallback_outcome: Some("auth_error"),
+        });
+        let value = serde_json::to_value(&task.diagnostics).map_err(|e| e.to_string())?;
+        assert_eq!(task.diagnostics.len(), DIAGNOSTICS_LIMIT);
+        assert_eq!(task.diagnostic_revision, DIAGNOSTICS_LIMIT as u64 + 1);
+        let last = &value[DIAGNOSTICS_LIMIT - 1];
+        assert_eq!(last["attempt"], 2);
+        assert_eq!(last["kind"], "preview_finished");
+        assert_eq!(last["cookie_issue"], "Decrypt");
+        assert_eq!(last["outcome"], "limited");
+        let at = last["at"].as_str().ok_or("missing timestamp")?;
+        assert!(chrono::DateTime::parse_from_rfc3339(at).is_ok());
+        assert!(!value.to_string().contains("not-for-logs"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn distinguishes_cached_shared_and_unavailable_queue() -> Result<(), String> {
+        let key = "diagnostics-source-test";
+        let pending = Pending::new(key);
+        let tools = std::path::Path::new("");
+        let auth = DownloadAuthSettings::default();
+        let slots = Semaphore::new(0);
+        slots.close();
+        // 已完成的在途探测结果无需启动外部工具。
+        pending
+            .1
+            .result
+            .set((Err(Error::Auth), ProbeDiagnostics::default(), "live"))
+            .map_err(|_| "result already set")?;
+        let (_, _, source) = resolve_preview("", tools, &auth, &slots, &pending, true).await;
+        assert_eq!(source, "shared");
+        let preview = VideoPreview {
+            heights: vec![480],
+            ..Default::default()
+        };
+        store(key, &preview);
+        let (result, _, source) = resolve_preview("", tools, &auth, &slots, &pending, false).await;
+        assert_eq!(source, "cache");
+        assert_eq!(result, Ok(preview));
+        let other = Pending::new("diagnostics-queue-test");
+        let (result, _, source) = resolve_preview("", tools, &auth, &slots, &other, true).await;
+        assert_eq!(source, "queue");
+        assert_eq!(result, Err(Error::Queue));
+        Ok(())
+    }
 
     #[test]
     fn automatic_format_honors_cap_and_manual_selection() -> Result<(), String> {
