@@ -166,13 +166,14 @@ impl Downloads {
                 self.destination = destination;
                 if saved != previous {
                     download_tasks::invalidate_previews();
+                    let refresh_browser_cookies = saved.mode == auth::CookieMode::Browser;
                     probes.extend(
                         self.tasks
                             .lock()
                             .map_err(|_| Error::Queue)?
                             .iter()
                             .filter(|t| !matches!(t.job.state(), State::Done | State::Cancelled))
-                            .map(|t| (t.id, false)),
+                            .map(|t| (t.id, refresh_browser_cookies)),
                     );
                 }
             }

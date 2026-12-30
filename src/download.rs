@@ -190,7 +190,15 @@ fn Options(close: RwSignal<bool>) -> impl IntoView {
             }
         }
     });
-    view! {<dialog class="download-dialog settings-sheet download-settings" node_ref=dialog aria-label=move||p.text("下载设置","Download options") on:cancel=move|e:leptos::ev::Event|{e.prevent_default();if !saving.get(){close.set(false);}}>
+    view! {<dialog class="download-dialog settings-sheet download-settings" node_ref=dialog aria-labelledby="download-settings-title" on:cancel=move|e:leptos::ev::Event|{e.prevent_default();if !saving.get(){close.set(false);}}>
+    <header class="playlist-head">
+        <div class="playlist-title">
+            <strong id="download-settings-title">{move||p.text("下载设置","Download options")}</strong>
+        </div>
+        <button type="button" class="icon-button" title=move||p.text("关闭","Close") aria-label=move||p.text("关闭","Close") disabled=move||saving.get() on:click=move|_|close.set(false)>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg>
+        </button>
+    </header>
     <Show when=move||close.get()><OptionsFields close=close saving=saving/></Show>
     </dialog>}
 }
@@ -250,9 +258,10 @@ fn OptionsFields(close: RwSignal<bool>, saving: RwSignal<bool>) -> impl IntoView
     <form class="download-options" on:submit=submit>
         <fieldset class="settings-fields" disabled=move||saving.get()>
             <div class="dialog-fields">
-                <label class="wide">{p.text("设置下载位置","Download location")}<input required prop:value=move||folder.get() on:input=move|e|folder.set(event_target_value(&e))/></label>
-                <download_auth::Auth settings=settings browsers=browsers pasted_cookie=pasted_cookie/>
-                <label class="settings-rate">{p.text("下载限速（MiB/s，0 不限）","Speed limit (MiB/s, 0 unlimited)")}<input required type="number" min="0" max="4294967295" prop:value=move||rate.get() on:input=move|e|rate.set(event_target_value(&e))/></label>
+                <label class="wide">{p.text("下载目录","Download location")}<input required prop:value=move||folder.get() on:input=move|e|folder.set(event_target_value(&e))/></label>
+                <download_auth::AuthSource settings=settings/>
+                <label>{p.text("下载限速（MiB/s，0 不限）","Speed limit (MiB/s, 0 unlimited)")}<input required type="number" min="0" max="4294967295" prop:value=move||rate.get() on:input=move|e|rate.set(event_target_value(&e))/></label>
+                <download_auth::AuthFields settings=settings browsers=browsers pasted_cookie=pasted_cookie/>
             </div>
         </fieldset>
         <div class="settings-submit">
@@ -268,7 +277,6 @@ fn OptionsFields(close: RwSignal<bool>, saving: RwSignal<bool>) -> impl IntoView
                 };
                 (!message.is_empty()).then(||view!{<p role="alert">{message}</p>})
             }}
-            <button type="button" disabled=move||saving.get() on:click=move|_|close.set(false)>{p.text("取消","Cancel")}</button>
             <button class="primary" disabled=move||saving.get()||settings.with(Value::is_null)>{move||if saving.get(){p.text("保存中…","Saving…")}else{p.text("保存","Save")}}</button>
         </div>
     </form>

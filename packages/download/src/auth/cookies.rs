@@ -1,7 +1,9 @@
 //! Cookie 文件校验、请求头提取与 yt-dlp 参数注入。
 use super::{CookieMode, DownloadAuthSettings, browser::browser_selector, detect_browsers};
 use std::{
+    borrow::Cow,
     collections::HashMap,
+    fmt::Write as _,
     fs::{self, File},
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::Path,
@@ -13,12 +15,98 @@ use url::Url;
 
 const MAX_COOKIE_BYTES: u64 = 8 * 1024 * 1024;
 
-pub(super) fn validate_pasted_cookie(text: &str) -> Result<&str, &'static str> {
-    let invalid = "download_auth_invalid_file";
+const INVALID_COOKIE: &str = "download_auth_invalid_file";
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportedCookie {
+    domain: String,
+    path: String,
+    name: String,
+    value: String,
+    secure: bool,
+    http_only: bool,
+    host_only: Option<bool>,
+    session: Option<bool>,
+    expiration_date: Option<f64>,
+}
+
+pub(super) fn validate_pasted_cookie(text: &str) -> Result<Cow<'_, str>, &'static str> {
     if text.len() as u64 > MAX_COOKIE_BYTES || text.contains('\0') {
-        return Err(invalid);
+        return Err(INVALID_COOKIE);
     }
     let text = text.trim_start_matches('\u{feff}').trim_start();
+    if !text.starts_with('[') {
+        return validate_netscape(text).map(Cow::Borrowed);
+    }
+
+    let cookies: Vec<ExportedCookie> = serde_json::from_str(text).map_err(|_| INVALID_COOKIE)?;
+    let mut jar = String::from("# Netscape HTTP Cookie File\n");
+    for cookie in cookies {
+        let host = cookie.domain.strip_prefix('.').unwrap_or(&cookie.domain);
+        if host.is_empty()
+            || !host.split('.').all(|label| {
+                !label.is_empty()
+                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+            || !cookie.path.starts_with('/')
+            || cookie.name.is_empty()
+            || cookie.name.contains(['=', ';', ' '])
+            || cookie.value.contains(';')
+            || [&cookie.path, &cookie.name, &cookie.value]
+                .iter()
+                .any(|field| field.chars().any(char::is_control))
+        {
+            return Err(INVALID_COOKIE);
+        }
+        let expiry = match (cookie.session, cookie.expiration_date) {
+            (Some(true), _) | (_, None) => 0,
+            (_, Some(value)) if (0.0..9_007_199_254_740_992.0).contains(&value) => {
+                value.floor() as u64
+            }
+            _ => return Err(INVALID_COOKIE),
+        };
+        let subdomains = !cookie.host_only.unwrap_or(!cookie.domain.starts_with('.'));
+        let flag = |value| if value { "TRUE" } else { "FALSE" };
+        writeln!(
+            jar,
+            "{}{prefix}{host}\t{}\t{}\t{}\t{expiry}\t{}\t{}",
+            if cookie.http_only { "#HttpOnly_" } else { "" },
+            flag(subdomains),
+            cookie.path,
+            flag(cookie.secure),
+            cookie.name,
+            cookie.value,
+            prefix = if subdomains { "." } else { "" },
+        )
+        .map_err(|_| INVALID_COOKIE)?;
+        if jar.len() as u64 > MAX_COOKIE_BYTES {
+            return Err(INVALID_COOKIE);
+        }
+    }
+    validate_netscape(&jar)?;
+    Ok(Cow::Owned(jar))
+}
+
+#[cfg(test)]
+#[test]
+fn imports_plain_json_and_rejects_unsupported_exports() -> Result<(), &'static str> {
+    let json = r#"[
+        {"domain":"example.com","hostOnly":false,"path":"/","name":"demo","value":"test","secure":true,"httpOnly":true,"expirationDate":1900000000.75},
+        {"domain":"example.com","hostOnly":true,"path":"/account","name":"session","value":"test","secure":false,"httpOnly":false,"session":true}
+    ]"#;
+    let expected = "# Netscape HTTP Cookie File\n#HttpOnly_.example.com\tTRUE\t/\tTRUE\t1900000000\tdemo\ttest\nexample.com\tFALSE\t/account\tFALSE\t0\tsession\ttest\n";
+    assert_eq!(validate_pasted_cookie(json)?, expected);
+    assert_eq!(validate_pasted_cookie(expected)?, expected);
+    let invalid = json.replace("\"test\"", r#""injected\tfield""#);
+    assert!(validate_pasted_cookie(&invalid).is_err());
+    assert!(validate_pasted_cookie("[]").is_err());
+    assert!(validate_pasted_cookie(r#"{"url":"https://example.com","version":2,"data":"opaque"}"#).is_err());
+    Ok(())
+}
+
+fn validate_netscape(text: &str) -> Result<&str, &'static str> {
+    let invalid = INVALID_COOKIE;
     let mut lines = text.lines();
     let header = lines.next().ok_or(invalid)?.trim_end();
     if !header.eq_ignore_ascii_case("# Netscape HTTP Cookie File") && header != "# HTTP Cookie File"
