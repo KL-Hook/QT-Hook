@@ -277,9 +277,15 @@ pub(super) async fn bilibili_jar_with_issue(
     #[cfg(not(target_os = "windows"))]
     let native_issue = None;
     #[cfg(target_os = "windows")]
-    let native_issue = if let Some(("edge", profile)) = selector.split_once(':') {
-        match super::native_cookie_windows::export_edge_cookie_jar(profile.into(), "bilibili.com")
-            .await
+    let native_issue = if let Some((browser, profile)) = selector.split_once(':')
+        && let Ok(browser @ (Browser::Edge | Browser::Chrome)) = browser.parse::<Browser>()
+    {
+        match super::native_cookie_windows::export_chromium_cookie_jar(
+            browser,
+            profile.into(),
+            "bilibili.com",
+        )
+        .await
         {
             Ok(text) => {
                 let state = bilibili_login_state(&text);
@@ -289,7 +295,7 @@ pub(super) async fn bilibili_jar_with_issue(
                 Some(CookieIssue::Failed)
             }
             Err(error) => {
-                tracing::debug!(%error, "Edge 原生 Cookie 导出失败，回退到 yt-dlp");
+                tracing::debug!(%error, browser = browser.as_str(), "Chromium 原生 Cookie 导出失败，回退到 yt-dlp");
                 Some(error.issue())
             }
         }

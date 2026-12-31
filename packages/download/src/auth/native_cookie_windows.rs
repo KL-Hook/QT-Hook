@@ -1,4 +1,4 @@
-//! Windows Edge Cookie 数据库导出。
+//! Windows Chromium Cookie 数据库导出。
 use super::{Browser, browser::cookie_database, cookies::cookie_domain_matches, jar::CookieIssue};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
@@ -46,15 +46,15 @@ impl ExportError {
 impl fmt::Display for ExportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingProfile => f.write_str("Edge Cookie 数据库不存在"),
-            Self::CopyDatabase(error) => write!(f, "无法复制 Edge Cookie 数据库: {error}"),
-            Self::ReadDatabase(error) => write!(f, "无法读取 Edge Cookie 数据库: {error}"),
-            Self::ReadLocalState => f.write_str("无法读取 Edge Local State 中的传统加密密钥"),
+            Self::MissingProfile => f.write_str("Chromium Cookie 数据库不存在"),
+            Self::CopyDatabase(error) => write!(f, "无法复制 Chromium Cookie 数据库: {error}"),
+            Self::ReadDatabase(error) => write!(f, "无法读取 Chromium Cookie 数据库: {error}"),
+            Self::ReadLocalState => f.write_str("无法读取 Chromium Local State 中的传统加密密钥"),
             Self::Dpapi => f.write_str("Windows DPAPI 解密失败"),
-            Self::AppBound => f.write_str("Edge Cookie 使用 App-Bound Encryption"),
-            Self::InvalidCiphertext => f.write_str("Edge Cookie 密文格式或完整性检查失败"),
-            Self::InvalidCookie => f.write_str("Edge Cookie 无法写入 Netscape 格式"),
-            Self::WorkerFailed => f.write_str("Edge Cookie 导出任务失败"),
+            Self::AppBound => f.write_str("Chromium Cookie 使用 App-Bound Encryption"),
+            Self::InvalidCiphertext => f.write_str("Chromium Cookie 密文格式或完整性检查失败"),
+            Self::InvalidCookie => f.write_str("Chromium Cookie 无法写入 Netscape 格式"),
+            Self::WorkerFailed => f.write_str("Chromium Cookie 导出任务失败"),
         }
     }
 }
@@ -270,13 +270,13 @@ fn read_cookie_jar(
     Ok(output)
 }
 
-pub(super) async fn export_edge_cookie_jar(
+pub(super) async fn export_chromium_cookie_jar(
+    browser: Browser,
     profile: PathBuf,
     domain: &'static str,
 ) -> Result<String, ExportError> {
     tokio::task::spawn_blocking(move || {
-        let database =
-            cookie_database(Browser::Edge, &profile).ok_or(ExportError::MissingProfile)?;
+        let database = cookie_database(browser, &profile).ok_or(ExportError::MissingProfile)?;
         let directory = tempfile::tempdir().map_err(ExportError::CopyDatabase)?;
         let copied = directory.path().join("Cookies");
         copy_database(&database, &copied)?;
@@ -316,15 +316,47 @@ mod tests {
             [(CHROMIUM_EPOCH_OFFSET + 1_720_000_000) * 1_000_000],
         )?;
         assert!(profile.join("Network/Cookies-wal").is_file());
-        let exported = export_edge_cookie_jar(profile, DOMAIN).await;
+        for browser in [Browser::Edge, Browser::Chrome] {
+            let exported = export_chromium_cookie_jar(browser, profile.clone(), DOMAIN).await;
+            assert_eq!(
+                exported.as_deref().map_err(ExportError::issue),
+                Ok(concat!(
+                    "# Netscape HTTP Cookie File\n",
+                    ".bilibili.com\tTRUE\t/secure\tTRUE\t1720000000\tSESSDATA\tdemo\n",
+                    "bilibili.com\tFALSE\t/\tFALSE\t0\tsession\t\n",
+                )),
+                "{browser:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn exports_chrome_dpapi_and_reports_app_bound() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let profile = directory.path().join("Google/Chrome/User Data/Profile 1");
+        fs::create_dir_all(&profile)?;
+        let connection = Connection::open(profile.join("Cookies"))?;
+        connection.execute_batch(SCHEMA)?;
+        let encrypted = encrypt_data(b"chrome-demo", Scope::User, None)?;
+        connection.execute(
+            "INSERT INTO cookies VALUES ('.bilibili.com', 'SESSDATA', '', ?1, '/', 0, 1)",
+            [encrypted],
+        )?;
+        let jar = export_chromium_cookie_jar(Browser::Chrome, profile.clone(), DOMAIN).await;
         assert_eq!(
-            exported.as_deref().map_err(ExportError::issue),
+            jar.as_deref().map_err(ExportError::issue),
             Ok(concat!(
                 "# Netscape HTTP Cookie File\n",
-                ".bilibili.com\tTRUE\t/secure\tTRUE\t1720000000\tSESSDATA\tdemo\n",
-                "bilibili.com\tFALSE\t/\tFALSE\t0\tsession\t\n",
+                ".bilibili.com\tTRUE\t/\tTRUE\t0\tSESSDATA\tchrome-demo\n",
             ))
         );
+        connection.execute("UPDATE cookies SET encrypted_value = X'763230'", [])?;
+        assert!(matches!(
+            export_chromium_cookie_jar(Browser::Chrome, profile, DOMAIN).await,
+            Err(ExportError::AppBound)
+        ));
         Ok(())
     }
 
