@@ -274,6 +274,36 @@ pub(super) async fn bilibili_jar_with_issue(
     {
         return (Some(path), state_issue(state));
     }
+    #[cfg(target_os = "linux")]
+    if let Some((browser_name, profile)) = selector.split_once(':')
+        && browser_name.ends_with("+gnomekeyring")
+    {
+        let browser_name = browser_name.trim_end_matches("+gnomekeyring");
+        if matches!(
+            browser_name,
+            "brave" | "chrome" | "chromium" | "edge" | "opera" | "vivaldi" | "whale"
+        ) {
+            if let Ok(text) = super::native_cookie::export_chromium_cookie_jar(
+                browser_name,
+                Path::new(profile),
+                "bilibili.com",
+            )
+            .await
+            {
+                let filtered = filter_cookie_jar(&text, "bilibili.com");
+                let state = bilibili_login_state(&filtered);
+                if let Some(stored) = store_jar(key.clone(), &filtered) {
+                    let issue = match state {
+                        LoginState::LoggedIn { .. } => None,
+                        LoginState::Anonymous | LoginState::Expired => {
+                            Some(CookieIssue::NotLoggedIn)
+                        }
+                    };
+                    return (Some(stored), issue);
+                }
+            }
+        }
+    }
     let Ok(mut raw) = tempfile::Builder::new().suffix(".txt").tempfile() else {
         return (None, Some(CookieIssue::Failed));
     };

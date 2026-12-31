@@ -43,6 +43,10 @@ gdk-pixbuf = "0.18"
 chrono = "0.4"
 futures-util = "0.3"
 sha2 = "0.10"
+aes = "0.8"
+cbc = "0.1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+zbus = { version = "5.19.2", default-features = false, features = ["async-io"] }
 url = "2"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 thiserror = "2"
