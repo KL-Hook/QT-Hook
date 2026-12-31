@@ -198,7 +198,8 @@ pub(super) async fn export_chromium_cookie_jar(
             ))
         })?;
     let key = safe_storage_key(browser_secret_name(browser)).await?;
-    tokio::task::spawn_blocking(move || read_cookie_jar(&database, &key, domain))
+    let domain = domain.to_owned();
+    tokio::task::spawn_blocking(move || read_cookie_jar(&database, &key, &domain))
         .await
         .map_err(|error| NativeCookieError::Decode(error.to_string()))?
 }
