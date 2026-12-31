@@ -4,6 +4,8 @@ mod cookies;
 mod jar;
 #[cfg(target_os = "linux")]
 mod native_cookie;
+#[cfg(target_os = "windows")]
+mod native_cookie_windows;
 
 pub use browser::{BrowserProfile, DetectedBrowser, detect_browsers};
 pub use cookies::apply_cookie_args;

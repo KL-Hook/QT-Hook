@@ -10,16 +10,23 @@ futures-util.workspace = true
 qt-hook-core.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 sha2.workspace = true
-aes.workspace = true
-cbc.workspace = true
-rusqlite.workspace = true
-zbus.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 url.workspace = true
 tokio = { workspace = true, features = ["fs", "process", "io-util", "sync", "rt"] }
 tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+aes.workspace = true
+cbc.workspace = true
+rusqlite.workspace = true
+zbus.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+ring.workspace = true
+rusqlite.workspace = true
+windows-dpapi = "0.2"
 
 [dev-dependencies]
 # 不再由 Dioxus 间接启用异步测试宏。

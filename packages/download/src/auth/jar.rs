@@ -274,6 +274,28 @@ pub(super) async fn bilibili_jar_with_issue(
     {
         return (Some(path), state_issue(state));
     }
+    #[cfg(not(target_os = "windows"))]
+    let native_issue = None;
+    #[cfg(target_os = "windows")]
+    let native_issue = if let Some(("edge", profile)) = selector.split_once(':') {
+        match super::native_cookie_windows::export_edge_cookie_jar(profile.into(), "bilibili.com")
+            .await
+        {
+            Ok(text) => {
+                let state = bilibili_login_state(&text);
+                if let Some(stored) = store_jar(key.clone(), &text) {
+                    return (Some(stored), state_issue(state));
+                }
+                Some(CookieIssue::Failed)
+            }
+            Err(error) => {
+                tracing::debug!(%error, "Edge 原生 Cookie 导出失败，回退到 yt-dlp");
+                Some(error.issue())
+            }
+        }
+    } else {
+        None
+    };
     #[cfg(target_os = "linux")]
     if let Some((browser_name, profile)) = selector.split_once(':')
         && browser_name.ends_with("+gnomekeyring")
@@ -304,15 +326,20 @@ pub(super) async fn bilibili_jar_with_issue(
             }
         }
     }
+    let fallback_unavailable = || {
+        let cached =
+            native_issue.and_then(|_| usable_cache_after_failure(&path, settings.cookie_ttl()));
+        (cached, native_issue.or(Some(CookieIssue::Failed)))
+    };
     let Ok(mut raw) = tempfile::Builder::new().suffix(".txt").tempfile() else {
-        return (None, Some(CookieIssue::Failed));
+        return fallback_unavailable();
     };
     if raw.write_all(b"# Netscape HTTP Cookie File\n").is_err() {
-        return (None, Some(CookieIssue::Failed));
+        return fallback_unavailable();
     }
     let raw_path = raw.path().to_path_buf();
     let Ok(mut cmd) = crate::downloader(tools).await else {
-        return (None, Some(CookieIssue::Failed));
+        return fallback_unavailable();
     };
     cmd.args([
         "--ignore-config",
@@ -329,7 +356,7 @@ pub(super) async fn bilibili_jar_with_issue(
     .args(["--", "https://www.bilibili.com/"]);
     cmd.stdout(Stdio::null()).stderr(Stdio::piped());
     let Some(mut child) = cmd.spawn().ok() else {
-        return (None, Some(CookieIssue::Failed));
+        return fallback_unavailable();
     };
     let mut pipe = child.stderr.take();
     let mut stderr = Vec::new();
@@ -356,8 +383,13 @@ pub(super) async fn bilibili_jar_with_issue(
     let filtered = filter_cookie_jar(&text, "bilibili.com");
     let state = bilibili_login_state(&filtered);
     if cfg!(windows) && !matches!(state, LoginState::LoggedIn { .. }) {
-        let issue = export_failure(issue, status.is_some_and(|status| status.success()));
-        if let Some(issue) = issue {
+        let success = status.is_some_and(|status| status.success());
+        let issue = if success && has_cookie_lines(&filtered) {
+            issue
+        } else {
+            issue.or(native_issue)
+        };
+        if let Some(issue) = export_failure(issue, success) {
             return (
                 usable_cache_after_failure(&path, settings.cookie_ttl()),
                 Some(issue),
