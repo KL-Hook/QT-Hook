@@ -1,5 +1,6 @@
 use std::{sync::Mutex, time::Duration};
 use tauri::{Manager, WebviewWindow, window::Color};
+use tauri_plugin_deep_link::DeepLinkExt;
 
 mod autostart;
 mod dependencies;
@@ -60,9 +61,33 @@ pub fn run() {
     );
     if let Err(error) = builder
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
             settings::setup(app)?;
             let handle = app.handle().clone();
+            let link_handle = handle.clone();
+            let deep_link = app.deep_link();
+            deep_link.on_open_url(move |event| {
+                for url in event.urls() {
+                    sampling::dashboard::remote::handle_deep_link(
+                        &link_handle,
+                        url.as_str(),
+                    );
+                }
+            });
+            // 冷启动由协议链接拉起时，事件可能还没有前端监听。
+            match deep_link.get_current() {
+                Ok(Some(urls)) => {
+                    for url in urls {
+                        sampling::dashboard::remote::handle_deep_link(
+                            &handle,
+                            url.as_str(),
+                        );
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("读取深链失败：{error}"),
+            }
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(6)).await;
                 let app = handle.clone();
@@ -90,6 +115,7 @@ pub fn run() {
             sampling::monitor_visibility,
             sampling::dashboard::local_dashboard,
             sampling::dashboard::remote::remote_dashboard,
+            sampling::dashboard::remote::take_dashboard_pair_open,
             sampling::monitor_snapshot,
             sampling::usage_sampling_status,
             sampling::usage_report,

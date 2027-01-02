@@ -56,7 +56,9 @@ tracing = "0.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# 仅允许在显式标注 #[allow(unsafe_code)] 的窄范围 FFI 模块内使用 unsafe
+# （例如 Windows 命名管道 ACL）；其余位置仍由 CI 的 clippy -D warnings 拦截。
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

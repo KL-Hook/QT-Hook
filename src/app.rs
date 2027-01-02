@@ -2,7 +2,7 @@ use crate::{ipc::*, settings::SettingsPage};
 use leptos::prelude::*;
 use leptos_router::{
     components::{Route, Router, Routes},
-    hooks::use_location,
+    hooks::{use_location, use_navigate},
     path,
 };
 use std::cell::Cell;
@@ -58,8 +58,26 @@ fn Shell() -> impl IntoView {
     };
     let toggle = move || p.text("切换侧栏", "Toggle sidebar");
     let controls = desktop();
+    let navigate = use_navigate();
     let main = NodeRef::<leptos::html::Main>::new();
     if controls {
+        // Web 端 qt-hook:// 深链到达（应用运行中）：打开看板连接页查看配对进度。
+        let navigate_event = navigate.clone();
+        watch_tauri_event("dashboard-pair", move |_| {
+            navigate_event("/settings/dashboard", Default::default());
+        });
+        // 冷启动由深链拉起时事件早于监听注册，启动后从原生侧取走待处理标记。
+        let navigate_start = navigate.clone();
+        leptos::task::spawn_local(async move {
+            if call("take_dashboard_pair_open", serde_json::json!({}))
+                .await
+                .ok()
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false)
+            {
+                navigate_start("/settings/dashboard", Default::default());
+            }
+        });
         let startup_sent = Cell::new(false);
         Effect::new(move |_| {
             if (p.info.with(|v| !v.is_null()) || p.error.get()) && !startup_sent.replace(true) {

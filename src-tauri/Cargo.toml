@@ -20,6 +20,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
+tauri-plugin-deep-link = "2"
 rfd = "0.17.2"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
@@ -42,6 +43,13 @@ tauri-plugin-autostart = "2.5.1"
 [target.'cfg(target_os = "linux")'.dependencies]
 tauri = { version = "2.13", features = ["linux-ksni"] }
 gio = "0.18"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Threading",
+] }
 
 [lints]
 workspace = true

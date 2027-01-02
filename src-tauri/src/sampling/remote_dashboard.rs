@@ -2,7 +2,8 @@ use super::{Config, Sampling, shared_usage};
 use qt_hook_dashboard::{Error, Saved, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{sync::Arc, time::Duration};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::{
@@ -49,6 +50,26 @@ pub(crate) struct Remote {
     tx: mpsc::Sender<Request>,
     status: watch::Receiver<Status>,
     worker: JoinHandle<()>,
+    // 冷启动时深链事件可能早于前端监听注册，先落标记由前端启动时取走。
+    pending_open: Mutex<bool>,
+}
+
+impl Remote {
+    fn take_pending_open(&self) -> bool {
+        let mut guard = match self.pending_open.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        std::mem::replace(&mut *guard, false)
+    }
+
+    fn mark_pending_open(&self) {
+        let mut guard = match self.pending_open.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = true;
+    }
 }
 
 pub(super) fn setup(app: &tauri::App, config: Arc<Config>, mut saved: Map<String, Value>) {
@@ -82,7 +103,135 @@ pub(super) fn setup(app: &tauri::App, config: Arc<Config>, mut saved: Map<String
         tx,
         status: state,
         worker,
+        pending_open: Mutex::new(false),
     });
+}
+
+/// 处理 `qt-hook://pair?url=...&code=...` 深链：直接进入既有配对工作流，
+/// 并通知前端打开「看板连接」设置页查看进度。
+pub(crate) fn handle_deep_link(app: &AppHandle, raw: &str) {
+    let Some((url, code)) = parse_pair_link(raw) else {
+        return;
+    };
+    let state = app.state::<Remote>();
+    state.mark_pending_open();
+    let (reply, _rx) = oneshot::channel();
+    let edit = Edit::Save {
+        enabled: true,
+        interval: 5,
+        url,
+        code,
+    };
+    if state.tx.try_send((edit, reply)).is_ok() {
+        let _ = app.emit("dashboard-pair", ());
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn take_dashboard_pair_open(
+    state: State<'_, Remote>,
+) -> Result<bool, &'static str> {
+    Ok(state.take_pending_open())
+}
+
+/// 解析并严格校验深链参数；与看板服务端的配对码格式保持一致（32 位小写 hex）。
+pub(crate) fn parse_pair_link(raw: &str) -> Option<(String, String)> {
+    let rest = raw.strip_prefix("qt-hook://")?;
+    let (path, query) = rest.split_once('?')?;
+    if path != "pair" {
+        return None;
+    }
+    let mut url = None;
+    let mut code = None;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=')?;
+        let value = percent_decode(value);
+        match key {
+            "url" => url = Some(value),
+            "code" => code = Some(value),
+            _ => {}
+        }
+    }
+    let url = url?;
+    let code = code?;
+    let https = url.strip_prefix("https://").is_some();
+    let loopback = ["http://localhost:", "http://127.0.0.1:"]
+        .iter()
+        .any(|prefix| url.starts_with(prefix));
+    if !(https || loopback) || url.contains(char::is_whitespace) {
+        return None;
+    }
+    if code.len() != 32
+        || !code
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    Some((url, code))
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod deep_link_tests {
+    use super::parse_pair_link;
+
+    const CODE: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn parses_valid_https_pair_link() {
+        let raw = format!("qt-hook://pair?url=https%3A%2F%2Fhook.top&code={CODE}");
+        let (url, code) = parse_pair_link(&raw).expect("valid link");
+        assert_eq!(url, "https://hook.top");
+        assert_eq!(code, CODE);
+    }
+
+    #[test]
+    fn allows_loopback_http_for_dev() {
+        let raw = format!("qt-hook://pair?url=http%3A%2F%2Flocalhost%3A3000%2F&code={CODE}");
+        assert!(parse_pair_link(&raw).is_some());
+    }
+
+    #[test]
+    fn rejects_bad_scheme_host_and_code() {
+        assert!(
+            parse_pair_link(&format!("https://pair?url=https://hook.top&code={CODE}")).is_none()
+        );
+        assert!(
+            parse_pair_link(&format!(
+                "qt-hook://pair?url=http://evil.example&code={CODE}"
+            ))
+            .is_none()
+        );
+        assert!(
+            parse_pair_link(&format!(
+                "qt-hook://pair?url=https://hook.top&code={}",
+                "x".repeat(32)
+            ))
+            .is_none()
+        );
+        assert!(
+            parse_pair_link(&format!("qt-hook://other?url=https://hook.top&code={CODE}")).is_none()
+        );
+    }
 }
 
 pub(super) fn shutdown(app: &AppHandle) {

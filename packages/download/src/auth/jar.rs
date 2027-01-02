@@ -240,6 +240,12 @@ fn jar_path(key: &str) -> PathBuf {
 fn store_jar(key: String, text: &str) -> Option<PathBuf> {
     let directory = cache_directory();
     fs::create_dir_all(&directory).ok()?;
+    // 仅当前用户可访问缓存目录，避免同机其他用户枚举 Cookie 哈希文件名。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&directory, fs::Permissions::from_mode(0o700));
+    }
     let path = jar_path(&key);
     let mut file = tempfile::NamedTempFile::new_in(&directory).ok()?;
     file.write_all(text.as_bytes()).ok()?;
