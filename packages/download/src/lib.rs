@@ -138,6 +138,9 @@ impl Job {
     pub fn state(&self) -> State {
         effective_state(&self.state, *self.control.borrow()).state
     }
+    pub fn is_stopping(&self) -> bool {
+        *self.control.borrow() == Control::Pause && matches!(self.state(), State::Running(_))
+    }
     pub fn cancel(&self) {
         self.control.send_replace(Control::Cancel);
     }

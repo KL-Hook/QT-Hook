@@ -11,41 +11,24 @@ mod settings;
 #[cfg(desktop)]
 mod tray;
 
-// Some 表示正在启动，布尔值记录期间是否收到用户主动唤醒窗口的请求。
-struct Startup(Mutex<Option<bool>>);
+struct Startup(Mutex<bool>);
 
 #[cfg(desktop)]
 fn defer_startup_focus(app: &tauri::AppHandle) -> bool {
-    let startup = app.state::<Startup>();
-    if let Ok(mut pending) = startup.0.lock()
-        && let Some(focus) = pending.as_mut()
-    {
-        *focus = true;
-        return true;
-    }
-    false
+    app.state::<Startup>().0.lock().is_ok_and(|pending| *pending)
 }
 
 fn reveal_startup(window: &WebviewWindow, timed_out: bool) -> tauri::Result<()> {
     let startup = window.state::<Startup>();
-    let Some(focus) = startup.0.lock().ok().and_then(|mut pending| pending.take()) else {
+    if !startup.0.lock().is_ok_and(|mut pending| std::mem::take(&mut *pending)) {
         return Ok(());
-    };
+    }
     if timed_out {
         eprintln!("QT-Hook 首屏就绪超时，显示启动提示");
         let _ = window.eval("document.documentElement.dataset.startupTimeout = 'true'");
     }
     window.show()?;
-    if !focus
-        && window
-            .state::<settings::Preferences>()
-            .current()
-            .is_some_and(|s| s.start_minimized)
-    {
-        window.minimize()?;
-    } else {
-        let _ = window.set_focus();
-    }
+    let _ = window.set_focus();
     Ok(())
 }
 
@@ -64,7 +47,7 @@ fn frontend_ready(window: WebviewWindow, background: Option<[u8; 3]>) -> Result<
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default().manage(Startup(Mutex::new(Some(false))));
+    let builder = tauri::Builder::default().manage(Startup(Mutex::new(true)));
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
         tray::show_window(app);

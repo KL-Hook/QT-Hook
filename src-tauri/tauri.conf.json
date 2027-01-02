@@ -16,10 +16,10 @@
         "decorations": false,
         "visible": false,
         "title": "QT-Hook",
-        "width": 1179,
-        "height": 689,
-        "minWidth": 560,
-        "minHeight": 400
+        "width": 1024,
+        "height": 630,
+        "minWidth": 630,
+        "minHeight": 420
       }
     ],
     "security": {

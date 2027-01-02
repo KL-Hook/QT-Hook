@@ -67,6 +67,9 @@ pub(crate) enum Action {
     },
     ClearHistory,
     ReadOptions,
+    PickFolder {
+        folder: String,
+    },
     Logs {
         id: u64,
     },
@@ -139,7 +142,10 @@ impl Downloads {
         self.auth_error = None;
         let mut probes: Vec<(u64, bool, ProbeTrigger)> = vec![];
         match request {
-            Action::Read | Action::ReadOptions | Action::Logs { .. } => (),
+            Action::Read
+            | Action::ReadOptions
+            | Action::PickFolder { .. }
+            | Action::Logs { .. } => (),
             Action::Open { .. } => return Err(Error::Folder),
             Action::ClearHistory => self.history.clear(),
             Action::Pause { paused } => self.pause(paused),
@@ -330,6 +336,7 @@ fn row(t: &Task) -> Value {
     let (status, speed, error) = match t.job.state() {
         State::Waiting => ("waiting", None, None),
         State::Paused => ("paused", None, None),
+        State::Running(_) if t.job.is_stopping() => ("stopping", None, None),
         State::Running(p) => ("running", p.and_then(|p| p.speed), None),
         State::Done => ("done", None, None),
         State::Cancelled => ("cancelled", None, None),
@@ -429,6 +436,18 @@ pub(crate) async fn download_action(
     request: Action,
 ) -> Result<Value, String> {
     use tauri_plugin_opener::OpenerExt;
+    if let Action::PickFolder { folder } = request {
+        let mut picker = rfd::AsyncFileDialog::new();
+        if PathBuf::from(&folder).is_dir() {
+            picker = picker.set_directory(folder);
+        }
+        return Ok(json!(
+            picker
+                .pick_folder()
+                .await
+                .and_then(|dir| { dir.path().to_str().map(str::to_owned) })
+        ));
+    }
     let service = state.inner().clone();
     tokio::task::spawn_blocking(move || {
         let mut d = service.lock().map_err(|_| Error::Queue)?;

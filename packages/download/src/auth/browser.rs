@@ -42,7 +42,7 @@ pub(super) fn browser_profiles(browser: Browser, root: &Path) -> Vec<BrowserProf
             // yt-dlp expands environment variables in profile paths.
             && !value.contains('$')
             && (!cfg!(windows) || !value.contains('%'))
-            && cookie_database(browser, path).is_some()
+            && path.is_dir()
             && !profiles
                 .iter()
                 .any(|profile: &BrowserProfile| Path::new(&profile.value) == Path::new(value))
@@ -52,7 +52,7 @@ pub(super) fn browser_profiles(browser: Browser, root: &Path) -> Vec<BrowserProf
                 .and_then(|name| name.to_str())
                 .unwrap_or(value);
             let label = match label.filter(|name| !name.is_empty() && *name != folder) {
-                Some(name) => format!("{name} ({folder})"),
+                Some(name) => format!("{folder} ({name})"),
                 None => folder.to_owned(),
             };
             profiles.push(BrowserProfile {
@@ -80,13 +80,6 @@ pub(super) fn browser_profiles(browser: Browser, root: &Path) -> Vec<BrowserProf
                 }
             }
         }
-        for folder in [root.to_path_buf(), root.join("Profiles")] {
-            if let Ok(entries) = fs::read_dir(folder) {
-                for entry in entries.flatten().take(512) {
-                    add(&entry.path(), None);
-                }
-            }
-        }
     } else if browser != Browser::Safari {
         let preferences_name = |path: &Path| {
             let file = File::open(path.join("Preferences")).ok()?;
@@ -94,19 +87,38 @@ pub(super) fn browser_profiles(browser: Browser, root: &Path) -> Vec<BrowserProf
                 serde_json::from_reader(file.take(4 * 1024 * 1024)).ok()?;
             prefs["profile"]["name"].as_str().map(str::to_owned)
         };
-        if cookie_database(browser, root).is_some() {
+        // Opera 等浏览器也可能直接把用户数据根目录当作 Profile。
+        if root.join("Preferences").is_file() {
             add(root, preferences_name(root).as_deref());
         }
         if let Ok(entries) = fs::read_dir(root) {
             for entry in entries.flatten().take(512) {
                 let path = entry.path();
-                if cookie_database(browser, &path).is_some() {
+                if !matches!(
+                    entry.file_name().to_str(),
+                    Some("System Profile" | "Guest Profile")
+                ) && path.join("Preferences").is_file()
+                {
                     add(&path, preferences_name(&path).as_deref());
                 }
             }
         }
     }
-    profiles.sort_by(|a, b| a.label.cmp(&b.label).then(a.value.cmp(&b.value)));
+    if browser != Browser::Firefox {
+        profiles.sort_by(|a, b| {
+            let is_default = |profile: &BrowserProfile| {
+                Path::new(&profile.value).file_name() == Some(std::ffi::OsStr::new("Default"))
+            };
+            is_default(b)
+                .cmp(&is_default(a))
+                .then_with(|| {
+                    Path::new(&a.value)
+                        .file_name()
+                        .cmp(&Path::new(&b.value).file_name())
+                })
+                .then_with(|| a.value.cmp(&b.value))
+        });
+    }
     profiles
 }
 
@@ -233,7 +245,7 @@ pub fn detect_browsers() -> Vec<DetectedBrowser> {
                     }
                 }
             }
-            (!profiles.is_empty()).then_some(DetectedBrowser { browser, profiles })
+            Some(DetectedBrowser { browser, profiles })
         })
         .collect()
     }
@@ -335,10 +347,10 @@ fn platform_browsers(env_path: impl Fn(&str) -> Option<PathBuf>) -> Vec<Detected
         Vec::new()
     };
     rows.into_iter()
-        .filter_map(|(browser, root, installed)| {
-            let profiles = browser_profiles(browser, &root);
-            (installed && (browser == Safari || !profiles.is_empty()))
-                .then_some(DetectedBrowser { browser, profiles })
+        .filter(|(_, _, installed)| *installed)
+        .map(|(browser, root, _)| DetectedBrowser {
+            browser,
+            profiles: browser_profiles(browser, &root),
         })
         .collect()
 }
@@ -365,19 +377,7 @@ pub(super) fn browser_selector(
         });
         matches.next().filter(|_| matches.next().is_none())
     } else {
-        entry
-            .profiles
-            .iter()
-            .filter_map(|profile| {
-                let database = cookie_database(browser, Path::new(&profile.value))?;
-                let modified = database
-                    .metadata()
-                    .ok()
-                    .and_then(|meta| meta.modified().ok());
-                Some((modified, profile))
-            })
-            .max_by_key(|(modified, _)| *modified)
-            .map(|(_, profile)| profile)
+        entry.profiles.first()
     }
     .ok_or("download_auth_invalid_profile")?;
     #[cfg(target_os = "linux")]
@@ -427,7 +427,6 @@ mod tests {
         let external = dir.path().join("external profile");
         for path in [&relative, &external] {
             fs::create_dir_all(path)?;
-            fs::write(path.join("cookies.sqlite"), [])?;
         }
         fs::write(
             root.join("profiles.ini"),
@@ -454,11 +453,15 @@ mod tests {
             profile.join("Preferences"),
             r#"{"profile":{"name":"Work"}}"#,
         )?;
-        fs::create_dir(dir.path().join("Empty Profile"))?;
-        fs::write(dir.path().join("Empty Profile/Preferences"), "{}")?;
+        for name in ["Default", "Guest Profile", "System Profile"] {
+            let path = dir.path().join(name);
+            fs::create_dir(&path)?;
+            fs::write(path.join("Preferences"), "{}")?;
+        }
         let profiles = browser_profiles(Browser::Chrome, dir.path());
-        assert_eq!(profiles.len(), 1);
-        assert_eq!(profiles[0].label, "Work (Profile 1)");
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[0].label, "Default");
+        assert_eq!(profiles[1].label, "Profile 1 (Work)");
         let detected = [DetectedBrowser {
             browser: Browser::Chrome,
             profiles,
@@ -478,9 +481,13 @@ mod tests {
             Some(expected.as_str())
         );
         settings.profile = None;
-        assert_eq!(
-            browser_selector(&settings, &detected).ok().as_deref(),
-            Some(expected.as_str())
+        assert!(
+            browser_selector(&settings, &detected)?.ends_with(
+                dir.path()
+                    .join("Default")
+                    .to_str()
+                    .ok_or("invalid fixture path")?
+            )
         );
         settings.profile = Some("Old profile".into());
         assert_eq!(

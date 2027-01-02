@@ -142,7 +142,13 @@ pub fn DownloadPage() -> impl IntoView {
     <button class="primary" disabled=move||!ready()||d.busy.get()||d.url.get().trim().is_empty()>{move||if d.busy.get(){p.text("读取中…","Loading…")}else{p.text("添加","Add")}}</button></div>
     <div class="media-options"><div class="switch-mode">{[(false,"视频","Video"),(true,"音频","Audio")].into_iter().map(|(a,z,en)|view!{<button type="button" aria-pressed=move||(d.audio.get()==a).to_string() on:click=move|_|d.audio.set(a)>{move||p.text(z,en)}</button>}).collect_view()}</div>
     <label class="format">{move||{let (formats,current)=if d.audio.get(){(vec!["Mp3","M4a","Opus"],d.audio_format)}else{(vec!["Mp4","Mkv"],d.video_format)};view!{<select aria-label=p.text("格式","Format") on:change=move|e|current.set(event_target_value(&e))>{formats.into_iter().map(|f|view!{<option value=f selected=current.get_untracked()==f>{f.to_uppercase()}</option>}).collect_view()}</select>}}}</label>
-    <label><select aria-label=move||p.text("最高画质","Max quality") disabled=move||d.audio.get() on:change=move|e|d.height.set(event_target_value(&e).parse().ok())><option value="best">{move||p.text("最佳画质","Best quality")}</option>{[4320,2160,1440,1080,720,480,360].into_iter().map(|h|view!{<option value=h selected=d.height.get_untracked()==Some(h)>{format!("{h}p")}</option>}).collect_view()}</select></label></div>
+    <label><select aria-label=move||p.text("最高画质","Max quality") disabled=move||d.audio.get() on:change=move|e|d.height.set(event_target_value(&e).parse().ok())>
+    <option value="best">{move||p.text("最佳画质","Best quality")}</option>
+    {[(4320,"8K 超高清","8K UHD"),(2160,"4K 超高清","4K UHD"),(1440,"2K 超清","2K QHD"),
+      (1080,"全高清 1080p","Full HD 1080p"),(720,"高清 720p","HD 720p"),
+      (480,"标清 480p","SD 480p"),(360,"低清 360p","Low 360p")].into_iter().map(|(h,zh,en)|view!{
+        <option value=h selected=d.height.get_untracked()==Some(h)>{move||p.text(zh,en)}</option>
+    }).collect_view()}</select></label></div>
     {move||{let msg=if !desktop(){p.text("请在桌面应用中下载","Open the desktop app to download")}else if d.get("protected")==true{p.text("无法读取下载任务，已保留原文件。本次任务不会保存。","Cannot read saved tasks. This session will not be saved.")}else if d.get("write_error")==true{p.text("无法保存下载任务，请检查磁盘空间和写入权限。","Cannot save tasks. Check disk space and write permissions.")}else{match d.error.get().as_str(){""=>"","Link"=>p.text("请检查视频链接或网络连接","Check the URL or connection"),"Auth" => p.text("需要登录 Cookie，请检查下载设置","Sign-in cookies required. Check download options."),
                             code if code.starts_with("download_auth_") => p.text("需要登录 Cookie，请检查下载设置","Sign-in cookies required. Check download options."),"Folder"=>p.text("请检查下载目录和限速","Check download folder and rate"),_=>p.text("操作失败，请重试","Operation failed. Retry.")}};(!msg.is_empty()).then(||view!{<span role="alert">{msg}</span>})}}
     </form>
@@ -210,9 +216,17 @@ fn OptionsFields(close: RwSignal<bool>, saving: RwSignal<bool>) -> impl IntoView
     let p = expect_context::<Prefs>();
     let folder = RwSignal::new(string(&d.get("folder")));
     let rate = RwSignal::new(d.get("rate").to_string());
+    let rate_presets = ["0", "1", "2", "5", "10", "20", "50"];
+    let custom_rate =
+        RwSignal::new(rate.with_untracked(|value| !rate_presets.contains(&value.as_str())));
+    let picking_folder = RwSignal::new(false);
     let settings = RwSignal::new(Value::Null);
     let browsers = RwSignal::new(Value::Null);
-    let pasted_cookie = RwSignal::new(String::new());
+    let cookie_input = RwSignal::new(download_auth::CookieInput::default());
+    let cookie_input_blocked = move || {
+        settings.with(|s| s["mode"] == "file")
+            && cookie_input.with(download_auth::CookieInput::blocks_save)
+    };
     let load_failed = RwSignal::new(false);
     spawn_local(async move {
         match call(
@@ -232,7 +246,7 @@ fn OptionsFields(close: RwSignal<bool>, saving: RwSignal<bool>) -> impl IntoView
     });
     let submit = move |e: leptos::ev::SubmitEvent| {
         e.prevent_default();
-        if saving.get() || settings.with(Value::is_null) {
+        if saving.get() || settings.with(Value::is_null) || cookie_input_blocked() {
             return;
         }
         let Ok(rate) = rate.get().parse::<u32>() else {
@@ -241,10 +255,11 @@ fn OptionsFields(close: RwSignal<bool>, saving: RwSignal<bool>) -> impl IntoView
         let mut request =
             json!({"action":"options","folder":folder.get(),"rate":rate,"settings":settings.get()});
         if request["settings"]["mode"] == "file" {
-            let text = pasted_cookie.get();
-            if !text.trim().is_empty() {
-                request["pasted_cookie"] = Value::String(text);
-            }
+            cookie_input.with(|input| {
+                if let Some(text) = input.text_for_save() {
+                    request["pasted_cookie"] = Value::String(text.to_owned());
+                }
+            });
         }
         saving.set(true);
         spawn_local(async move {
@@ -259,10 +274,45 @@ fn OptionsFields(close: RwSignal<bool>, saving: RwSignal<bool>) -> impl IntoView
     <form class="download-options" on:submit=submit>
         <fieldset class="settings-fields" disabled=move||saving.get()>
             <div class="dialog-fields">
-                <label class="wide">{p.text("下载目录","Download location")}<input required prop:value=move||folder.get() on:input=move|e|folder.set(event_target_value(&e))/></label>
+                <div class="wide folder-field">
+                    <input required aria-label=move||p.text("下载目录","Download location") prop:value=move||folder.get() on:input=move|e|folder.set(event_target_value(&e))/>
+                    <button type="button" class="icon-button" disabled=move||picking_folder.get()
+                        title=move||p.text("选择下载目录","Choose download folder") aria-label=move||p.text("选择下载目录","Choose download folder")
+                        on:click=move|_|{
+                            picking_folder.set(true);
+                            let request=json!({"action":"pick_folder","folder":folder.get()});
+                            spawn_local(async move {
+                                if let Ok(value)=call("download_action",json!({"request":request})).await
+                                    && let Some(path)=value.as_str() {
+                                    folder.try_set(path.to_owned());
+                                }
+                                picking_folder.try_set(false);
+                            });
+                        }>
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 18V6h6l2 2h10v3M3 18l3-7h16l-3 7z"/></svg>
+                    </button>
+                </div>
                 <download_auth::AuthSource settings=settings/>
-                <label>{p.text("下载限速（MiB/s，0 不限）","Speed limit (MiB/s, 0 unlimited)")}<input required type="number" min="0" max="4294967295" prop:value=move||rate.get() on:input=move|e|rate.set(event_target_value(&e))/></label>
-                <download_auth::AuthFields settings=settings browsers=browsers pasted_cookie=pasted_cookie/>
+                <download_auth::AuthFields settings=settings browsers=browsers cookie_input=cookie_input/>
+                <label>{move||p.text("下载限速","Download speed limit")}
+                    <select on:change=move|e|{
+                        let value=event_target_value(&e);
+                        custom_rate.set(value=="custom");
+                        if value!="custom" { rate.set(value); }
+                    }>
+                        {rate_presets.into_iter().map(|value|view!{
+                            <option value=value selected=move||!custom_rate.get()&&rate.with(|r|r==value)>
+                                {move||if value=="0" { p.text("不限","Unlimited").to_owned() } else { format!("{value} MiB/s") }}
+                            </option>
+                        }).collect_view()}
+                        <option value="custom" selected=move||custom_rate.get()>{move||p.text("自定义","Custom")}</option>
+                    </select>
+                </label>
+                <Show when=move||custom_rate.get()>
+                    <label>{move||p.text("自定义限速（MiB/s）","Custom limit (MiB/s)")}
+                        <input required type="number" min="0" max="4294967295" prop:value=move||rate.get() on:input=move|e|rate.set(event_target_value(&e))/>
+                    </label>
+                </Show>
             </div>
         </fieldset>
         <div class="settings-submit">
@@ -274,7 +324,7 @@ fn OptionsFields(close: RwSignal<bool>, saving: RwSignal<bool>) -> impl IntoView
                     match code.as_str() {
                         "" => "",
                         "Folder" => p.text("请输入有效的绝对下载路径。","Enter a valid absolute download path."),
-                        "download_auth_invalid_file" => p.text("Cookie 内容无效：请粘贴明文 JSON 数组或带文件头的 Netscape 内容；HotCleaner 备份对象不能直接导入。","Invalid cookie text: paste a plain JSON array or Netscape text with its header; HotCleaner backup objects are not supported."),
+                        "download_auth_invalid_file" => p.text("Cookie 内容无效：请导入 Netscape cookies.txt，或粘贴含文件头的完整内容。","Invalid cookies: import a Netscape cookies.txt file or paste its complete contents, including the header."),
                         "download_auth_storage" => p.text("无法写入设置文件，请检查应用数据目录权限、磁盘空间或文件是否被占用。","Could not write settings; check the app data folder permissions, disk space, or a locked file."),
                         "download_auth_file_required" => p.text("请选择 Cookie 文件或粘贴 Cookie 内容。","Choose a cookie file or paste cookie text."),
                         "download_auth_browser_required" => p.text("请选择浏览器。","Choose a browser."),
@@ -285,7 +335,7 @@ fn OptionsFields(close: RwSignal<bool>, saving: RwSignal<bool>) -> impl IntoView
                 };
                 (!message.is_empty()).then(||view!{<p role="alert">{message}</p>})
             }}
-            <button class="primary" disabled=move||saving.get()||settings.with(Value::is_null)>{move||if saving.get(){p.text("保存中…","Saving…")}else{p.text("保存","Save")}}</button>
+            <button class="primary" disabled=move||saving.get()||settings.with(Value::is_null)||cookie_input_blocked()>{move||if saving.get(){p.text("保存中…","Saving…")}else{p.text("保存","Save")}}</button>
         </div>
     </form>
     }

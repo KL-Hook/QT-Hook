@@ -55,6 +55,9 @@ pub(super) async fn load_cover(
                 {
                     return Some(data);
                 }
+                if let Some(data) = video::bilibili_course_cover(link).await {
+                    return Some(data);
+                }
                 video::youtube_cover(link).await
             })
             .await?;

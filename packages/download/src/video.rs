@@ -14,6 +14,7 @@ fn thumbnail_host(host: &str) -> bool {
         || host == "ytimg.com"
         || host == "img.youtube.com"
         || host == "pbs.twimg.com"
+        || host == "archive.biliimg.com"
         || host.ends_with(".hdslb.com")
 }
 
@@ -82,6 +83,20 @@ pub async fn thumbnail_data(link: &str) -> Option<String> {
         return None;
     }
     Some(data_url(&mime, &bytes))
+}
+
+pub async fn bilibili_course_cover(link: &str) -> Option<String> {
+    let url = crate::parse_link(link).ok()?;
+    for cover in crate::bilibili::course_covers(&url)
+        .await?
+        .into_iter()
+        .flatten()
+    {
+        if let Some(data) = thumbnail_data(&cover).await {
+            return Some(data);
+        }
+    }
+    None
 }
 
 fn youtube_video_id(link: &str) -> Option<String> {
@@ -226,17 +241,20 @@ pub async fn probe(
         Some(preview) if !crate::bilibili::limited_quality(&preview) => Ok(preview),
         native => {
             let browser_issue = diagnostics.native_cookie_issue;
-            let fallback = probe_fallback(&url, tools, auth, force_cookie_refresh)
-                .await
-                .map(|mut preview| {
-                    if let Some(issue) = browser_issue
-                        && auth.mode == crate::auth::CookieMode::Browser
-                        && crate::bilibili::limited_quality(&preview)
-                    {
-                        preview.cookie_issue = Some(issue);
-                    }
-                    preview
-                });
+            let fallback = probe_with_public_retry(&url, auth, |settings| {
+                let url = &url;
+                async move { probe_fallback(url, tools, &settings, force_cookie_refresh).await }
+            })
+            .await
+            .map(|mut preview| {
+                if let Some(issue) = browser_issue
+                    && auth.mode == crate::auth::CookieMode::Browser
+                    && crate::bilibili::limited_quality(&preview)
+                {
+                    preview.cookie_issue = Some(issue);
+                }
+                preview
+            });
             diagnostics.fallback_outcome = Some(match &fallback {
                 Ok(p) if p.heights.is_empty() && p.formats.is_empty() => "no_formats",
                 Ok(_) if browser_issue.is_some() => "anonymous",
@@ -277,6 +295,30 @@ fn higher_quality(native: VideoPreview, fallback: VideoPreview) -> VideoPreview 
     } else {
         native
     }
+}
+
+async fn probe_with_public_retry<Fut>(
+    url: &Url,
+    auth: &DownloadAuthSettings,
+    mut probe: impl FnMut(DownloadAuthSettings) -> Fut,
+) -> Result<VideoPreview, Error>
+where
+    Fut: Future<Output = Result<VideoPreview, Error>>,
+{
+    let result = probe(auth.clone()).await;
+    let public_preview = crate::is_youtube(url)
+        || matches!(
+            url.host_str(),
+            Some("x.com" | "www.x.com" | "twitter.com" | "www.twitter.com" | "mobile.twitter.com")
+        );
+    if public_preview
+        && auth.mode != crate::auth::CookieMode::Off
+        && matches!(result, Err(Error::Auth | Error::Transfer))
+        && let Ok(preview) = probe(DownloadAuthSettings::default()).await
+    {
+        return Ok(preview);
+    }
+    result
 }
 
 async fn probe_fallback(
@@ -472,6 +514,44 @@ mod tests {
         assert!(bilibili_task_thumbnail("https://i0.hdslb.com/a.jpg?x=1").is_none());
         assert!(bilibili_task_thumbnail("https://i0.hdslb.com/a.jpg@640w.webp").is_none());
         assert!(bilibili_task_thumbnail("https://other.example/a.jpg").is_none());
+    }
+
+    #[tokio::test]
+    async fn retries_public_preview_without_cookies_only_on_supported_sites()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::auth::CookieMode;
+
+        let auth = DownloadAuthSettings {
+            mode: CookieMode::Browser,
+            ..Default::default()
+        };
+        for (link, public) in [
+            ("https://www.youtube.com/watch?v=example", true),
+            ("https://x.com/example/status/123", true),
+            ("https://www.bilibili.com/video/example", false),
+            ("https://x.com.example.org/video/123", false),
+        ] {
+            let mut attempts = Vec::new();
+            let result = probe_with_public_retry(&Url::parse(link)?, &auth, |settings| {
+                attempts.push(settings.mode);
+                std::future::ready(if settings.mode == CookieMode::Off {
+                    parse(b"{\"title\":\"Public video\"}\n[{\"format_id\":\"18\",\"height\":360}]")
+                } else {
+                    Err(Error::Transfer)
+                })
+            })
+            .await;
+            if public {
+                let preview = result.map_err(|_| "public preview failed")?;
+                assert_eq!(preview.title.as_deref(), Some("Public video"));
+                assert_eq!(preview.heights, vec![360]);
+                assert_eq!(attempts, [CookieMode::Browser, CookieMode::Off]);
+            } else {
+                assert!(matches!(result, Err(Error::Transfer)));
+                assert_eq!(attempts, [CookieMode::Browser]);
+            }
+        }
+        Ok(())
     }
 
     #[test]

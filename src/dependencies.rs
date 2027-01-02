@@ -110,16 +110,14 @@ fn Card(tool: Tool) -> impl IntoView {
     let p = expect_context::<Prefs>();
     let t = expect_context::<Tools>();
     let media = tool == Tool::Ffmpeg;
-    let (name, repo, path) = if media {
+    let (name, path) = if media {
         (
             "FFmpeg",
-            "https://github.com/FFmpeg-Builds/FFmpeg-Builds",
             "M3 11h18v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 11 2 7a2 2 0 0 1 1.5-2.4l14-3a2 2 0 0 1 2.4 1.5L21 7 3 11zM7 4l4 5m2-6 4 5",
         )
     } else {
         (
             "yt-dlp",
-            "https://github.com/yt-dlp/yt-dlp",
             "M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4",
         )
     };
@@ -159,9 +157,8 @@ fn Card(tool: Tool) -> impl IntoView {
     <div class="dep-system"><div class="dep-line"><span>{p.text("系统版","System")}</span>
     <span class="dep-info">{if scan{wait.into()}else{row.system.clone().unwrap_or_else(||missing.into())}}</span>
     {(!scan&&!managed&&row.system.is_some()).then(usage)}
-    {media.then(||view!{<span class="dep-info">"· FFprobe "{if scan{wait.into()}else{data.probe.clone().unwrap_or_else(||missing.into())}}</span>})}
     {(!row.preferred_system&&row.system.is_some()&&!scan).then(||view!{<button class="dep-use" disabled=locked on:click=move |_|run(Action::System)>{use_label}</button>})}</div>
-    <span class="dep-info dep-source" title=p.text("从 GitHub 的 yt-dlp 和 FFmpeg-Builds 获取发布包，校验 SHA-256 后启用。需要 curl，解压需要 tar。","Releases from yt-dlp and FFmpeg-Builds on GitHub are verified with SHA-256. Requires curl and tar for archives.")>{repo}</span></div>
+    </div>
     }
     }}</section>}
 }

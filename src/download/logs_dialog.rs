@@ -118,19 +118,13 @@ pub(super) fn LogsDialog(open: RwSignal<bool>) -> impl IntoView {
             let selected_id = selected.get();
             match logs.get().flatten().filter(|(id, _)| Some(*id) == selected_id) {
                 Some((_, Ok(value))) => {
-                    let events=list(&value["events"]);
+                    let mut events = list(&value["events"]).iter().filter_map(|event| event["kind"].as_str()).collect::<Vec<_>>();
+                    events.dedup();
                     let stages = if events.is_empty() {
-                        let count=current()["log_count"].as_u64().unwrap_or_default();
-                        let text=if count==0 {
-                            p.text("暂无下载阶段记录。开始下载后，这里会显示传输、合并音视频和错误等阶段。","No download stages yet. Stages such as transfer, merging, and errors appear here after a download starts.")
-                        } else {
-                            p.text("暂无可展示的阶段记录。","No visible stage records yet.")
-                        };
-                        view!{<p class="playlist-state">{text}</p>}.into_any()
+                        view!{<p class="log-empty">{p.text("暂无下载记录。","No download activity yet.")}</p>}.into_any()
                     } else {
-                        view!{<ol class="log-events">{events.iter().map(|event|{
-                            let kind=string(&event["kind"]);
-                            let label=event_label(p,&kind);
+                        view!{<ol class="log-events">{events.into_iter().map(|kind|{
+                            let label=event_label(p,kind);
                             view!{<li class=format!("log-event event-{kind}")><span class="log-event-dot" aria-hidden="true"></span><span>{label}</span></li>}
                         }).collect_view()}</ol>}.into_any()
                     };
@@ -155,16 +149,28 @@ pub(super) fn LogsDialog(open: RwSignal<bool>) -> impl IntoView {
 }
 
 fn preview_diagnostics(p: Prefs, value: &Value) -> impl IntoView + use<> {
-    let records = list(&value["diagnostics"])
+    let diagnostics = list(&value["diagnostics"]);
+    let latest = diagnostics.last();
+    let summary = match latest.and_then(|event| event["kind"].as_str()) {
+        Some("preview_started") => p.text("正在读取视频信息…", "Reading video information…"),
+        Some("preview_cancelled") => p.text("预览已取消", "Preview cancelled"),
+        Some("preview_finished") => match latest.and_then(|event| event["outcome"].as_str()) {
+            Some("ready") => p.text("预览就绪", "Preview ready"),
+            Some("limited") => p.text("可用画质受限", "Quality limited"),
+            Some("no_formats") => p.text("无可用格式", "No formats available"),
+            _ => p.text("预览失败", "Preview failed"),
+        },
+        _ => p.text("暂无预览记录", "No preview activity yet"),
+    };
+    let quality = latest
+        .and_then(|event| event["max_height"].as_u64())
+        .filter(|&height| height > 0)
+        .map(|height| format!(" · {height}p"))
+        .unwrap_or_default();
+    let records = diagnostics
         .iter()
         .filter_map(|event| diagnostic_record(p, event))
         .collect::<Vec<_>>();
-    let count = records.len();
-    if count == 0 {
-        return view! {
-            <p class="playlist-state">{p.text("暂无预览诊断记录。", "No preview diagnostics yet.")}</p>
-        }.into_any();
-    }
 
     // Only the formatted diagnostic fields enter the share box, never the task row or raw response.
     let share = records
@@ -178,30 +184,15 @@ fn preview_diagnostics(p: Prefs, value: &Value) -> impl IntoView + use<> {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let count_line = value["diagnostics_limit"].as_u64().map(|limit| {
-        format!(
-            "{}: {count} / {limit}",
-            p.text("记录数 / 上限", "Records / limit")
-        )
-    });
     view! {
-        {count_line.map(|line| view! { <p class="log-diagnostic-count">{line}</p> })}
-        <details class="log-share">
-            <summary>{p.text("可分享的脱敏日志", "Shareable redacted log")}</summary>
-            <textarea readonly rows="5" aria-label=p.text("选择并复制脱敏日志", "Select and copy the redacted log") prop:value=share></textarea>
-        </details>
-        <ol class="log-events">
-            {records.into_iter().map(|(summary, fields)| view! {
-                <li class="log-event">
-                    <span class="log-event-dot" aria-hidden="true"></span>
-                    <div>
-                        <strong>{summary}</strong>
-                        {(!fields.is_empty()).then(|| view! { <p class="log-diagnostic-fields">{fields}</p> })}
-                    </div>
-                </li>
-            }).collect_view()}
-        </ol>
-    }.into_any()
+        <p class="log-preview-summary">{format!("{summary}{quality}")}</p>
+        {(!records.is_empty()).then(|| view! {
+            <details class="log-share">
+                <summary>{p.text("诊断详情（可复制，已脱敏）", "Diagnostic details (redacted, copyable)")}</summary>
+                <textarea readonly rows="5" aria-label=p.text("选择并复制脱敏日志", "Select and copy the redacted log") prop:value=share></textarea>
+            </details>
+        })}
+    }
 }
 
 fn diagnostic_record(p: Prefs, event: &Value) -> Option<(String, String)> {
@@ -373,8 +364,8 @@ fn cookie_status(p: Prefs, event: &Value, key: &str) -> Option<String> {
     let code = event[key].as_str()?;
     let label = match code {
         "Decrypt" => p.text(
-            "浏览器 Cookie 无法解密，请改用「粘贴 Cookie」",
-            "Browser Cookie could not be decrypted; switch to Paste cookie",
+            "浏览器 Cookie 无法解密，请改用「导入或粘贴 Cookie」",
+            "Browser Cookie could not be decrypted; switch to Import or paste cookies",
         ),
         "Locked" => p.text(
             "Cookie 数据库无法复制，请完全退出浏览器后重试",

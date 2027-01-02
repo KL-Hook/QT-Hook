@@ -80,6 +80,41 @@ fn course_episode(path: &str) -> Option<u64> {
         .filter(|id| *id > 0)
 }
 
+async fn course_data(
+    client: &reqwest::Client,
+    ep: u64,
+) -> Result<serde_json::Value, PlaylistError> {
+    api::api(
+        client,
+        &format!("https://api.bilibili.com/pugv/view/web/season?ep_id={ep}"),
+        &format!("https://www.bilibili.com/cheese/play/ep{ep}"),
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn course_covers(url: &Url) -> Option<[Option<String>; 2]> {
+    let ep = course_episode(&bilibili_path(url)?)?;
+    let client = crate::proxy::http_client(crate::proxy::current(), Duration::from_secs(8)).ok()?;
+    let data = course_data(&client, ep).await.ok()?;
+    Some(course_cover_urls(&data, ep))
+}
+
+fn course_cover_urls(data: &serde_json::Value, ep: u64) -> [Option<String>; 2] {
+    let lesson = data["episodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|lesson| lesson["id"].as_u64() == Some(ep));
+    [
+        lesson.and_then(|lesson| lesson["cover"].as_str()),
+        data["cover"].as_str(),
+    ]
+    .map(|raw| {
+        crate::video::clean_thumbnail(raw).filter(|url| crate::video::thumbnail_supported(url))
+    })
+}
+
 fn course_list(data: &serde_json::Value, current: u64) -> Result<PlaylistPreview, PlaylistError> {
     let mut entries = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -172,13 +207,7 @@ pub(crate) async fn preview(
     let client = crate::proxy::http_client(proxy, Duration::from_secs(15))
         .map_err(|_| PlaylistError::new("playlist_unavailable"))?;
     if let Some(ep) = course_episode(&path) {
-        let data = api::api(
-            &client,
-            &format!("https://api.bilibili.com/pugv/view/web/season?ep_id={ep}"),
-            &format!("https://www.bilibili.com/cheese/play/ep{ep}"),
-            None,
-        )
-        .await?;
+        let data = course_data(&client, ep).await?;
         return course_list(&data, ep).map(Some);
     }
     if let Some(target) = bangumi_target(&path) {
@@ -226,6 +255,22 @@ pub(crate) async fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn course_cover_prefers_matching_lesson_and_keeps_course_fallback() {
+        let course = "https://archive.biliimg.com/bfs/archive/course.jpg";
+        let lesson = "https://archive.biliimg.com/bfs/archive/lesson.jpg";
+        let data = serde_json::json!({"cover":course,"episodes":[
+            {"id":1,"cover":"https://example.org/untrusted.jpg"},
+            {"id":34771,"cover":lesson}
+        ]});
+        assert_eq!(
+            course_cover_urls(&data, 34771),
+            [Some(lesson.into()), Some(course.into())]
+        );
+        assert_eq!(course_cover_urls(&data, 1), [None, Some(course.into())]);
+        assert_eq!(course_cover_urls(&data, 2), [None, Some(course.into())]);
+    }
 
     #[test]
     fn course_keeps_order_and_focus() -> Result<(), String> {

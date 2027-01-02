@@ -81,7 +81,6 @@ pub struct Settings {
     pub check_updates_on_start: bool,
     pub auto_download_updates: bool,
     pub skipped_update: Option<[u64; 3]>,
-    pub start_minimized: bool,
     pub hardware_acceleration: bool,
     pub prevent_sleep: bool,
     pub notify_download: bool,
@@ -108,7 +107,6 @@ impl Default for Settings {
             check_updates_on_start: true,
             auto_download_updates: false,
             skipped_update: None,
-            start_minimized: false,
             hardware_acceleration: true,
             prevent_sleep: false,
             notify_download: false,
@@ -207,16 +205,16 @@ pub struct WindowSize {
 impl Default for WindowSize {
     fn default() -> Self {
         Self {
-            width: 1179,
-            height: 689,
+            width: 1024,
+            height: 630,
         }
     }
 }
 
 impl WindowSize {
     pub const MIN: Self = Self {
-        width: 560,
-        height: 400,
+        width: 630,
+        height: 420,
     };
     fn validate(self) -> Result<Self> {
         if (Self::MIN.width..=16384).contains(&self.width)
@@ -300,7 +298,10 @@ mod tests {
         let path = dir.path().join("settings.json");
         assert_eq!(Settings::load(&path)?, Settings::default());
         assert!(path.is_file());
-        fs::write(&path, r#"{"theme":"dark","close_to_tray":false}"#)?;
+        fs::write(
+            &path,
+            r#"{"theme":"dark","close_to_tray":false,"start_minimized":true}"#,
+        )?;
         let mut s = Settings::load(&path)?;
         assert_eq!(
             s,
@@ -316,13 +317,11 @@ mod tests {
         s.hardware_acceleration = false;
         s.proxy = proxy::Proxy::Direct;
         s.show_tray = false;
-        s.start_minimized = true;
         s.remember_window_size = true;
         s.save(&path)?;
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&fs::read(&path)?)?["version"],
-            VERSION
-        );
+        let document: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        assert_eq!(document["version"], VERSION);
+        assert!(document.get("start_minimized").is_none());
         assert_eq!(Settings::load(&path)?, s);
         Ok(())
     }

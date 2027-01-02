@@ -131,8 +131,14 @@ fn Options() -> impl IntoView {
     let interval = move || p.text("采样间隔", "Sample interval");
     view! {<button class="gear" title=title aria-label=title on:click=open disabled=move||p.disabled()>
     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M10 3h4l1 2 2 1 2-.3 2 3-1 2v2.6l1 2-2 3-2-.3-2 1-1 2h-4l-1-2-2-1-2 .3-2-3 1-2v-2.6l-1-2 2-3 2 .3 2-1z"/></svg></button>
-    <dialog class="download-dialog monitor-dialog" node_ref=dialog aria-label=title><form on:submit=save>
-    <div class="monitor-settings"><section class="setting-section"><h3>{move||p.text("资源监控","Resource monitoring")}</h3>
+    <dialog class="download-dialog settings-sheet monitor-dialog" node_ref=dialog aria-labelledby="monitor-settings-title"><form on:submit=save>
+    <header class="playlist-head">
+        <div class="playlist-title"><strong id="monitor-settings-title">{move||p.text("资源监控","Resource monitoring")}</strong></div>
+        <button type="button" class="icon-button" title=move||p.text("关闭","Close") aria-label=move||p.text("关闭","Close") on:click=move|_|close()>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg>
+        </button>
+    </header>
+    <div class="monitor-settings"><section class="setting-section">
     {[(enabled,"启用监控","Enable monitoring",false),(background,"后台采集","Keep in background",true)].into_iter().map(|(flag,zh,en,bg)|{
         let label=move||p.text(zh,en);
         view!{<div class="setting-row"><span>{label}</span><button type="button" role="switch" class="toggle" aria-label=label aria-checked=move||flag.get().to_string() disabled=move||p.disabled()||(bg&&!enabled.get()) on:click=move|_|flag.update(|v|*v = !*v)></button></div>}

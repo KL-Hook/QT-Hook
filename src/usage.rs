@@ -167,7 +167,6 @@ pub fn UsagePage() -> impl IntoView {
     };
     let search = move || p.text("搜索应用…", "Search apps…");
     view! {<article class="usage">
-        <h2>{move ||p.text("应用使用时长", "App usage")}</h2>
         <div class="filters">
         <div class="periods" role="group" aria-label=move||p.text("统计范围","Reporting period")>
         {[(1,"今天","Today"),(7,"七天","7 days"),(30,"月","Month")].into_iter().map(|(n,zh,en)|view!{

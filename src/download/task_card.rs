@@ -77,15 +77,51 @@ pub(super) fn Card(
     </select></span>}.into_any()}else{t["resolution"][1].as_u64().map(|h|view!{<span class="job-quality-static">{format!("{h}P")}</span>}).into_any()}})}
     {move||duration.get().map(|value|view!{<span class="job-duration" title=move||p.text("媒体时长","Media duration")>{value}</span>})}
     </div>
-    {move||row.with(|t|{let hint=match (t["preview"].as_str(),t["error"].as_str(),t["cookie_issue"].as_str(),t["fallback"]==true){(_,_,Some("Decrypt"),_)=>p.text("浏览器 Cookie 无法解密，请在下载设置中选择「粘贴 Cookie」，粘贴 Netscape 文本或明文 JSON 数组","Browser cookies could not be decrypted; choose Paste cookie in Download settings and paste Netscape text or a plain JSON array"),(_,_,Some("Locked"),_)=>p.text("无法复制浏览器 Cookie 数据库，请完全退出浏览器后重试","Could not copy the browser cookie database; quit the browser completely and retry"),(_,_,Some("MissingProfile"),_)=>p.text("找不到浏览器 Cookie 配置文件，请选择正确的用户配置","Browser cookie profile was not found; choose the correct profile"),(_,_,Some("Failed"),_)=>p.text("获取浏览器 Cookie 失败，请检查浏览器和 yt-dlp","Could not read browser cookies; check the browser and yt-dlp"),(_,_,Some("NotLoggedIn"),_)=>p.text("未获取到 B 站登录 Cookie，请重新登录或粘贴 Cookie","No signed-in Bilibili cookie; sign in again or paste cookies"),(_,_,Some("PreviewOnly"),_)=>p.text("当前仅能试看，登录 Cookie 可能无效或权限不足","Preview only; cookies may be invalid or access is restricted"),(_,_,Some("Restricted"),_)=>p.text("当前 Cookie 已登录，但该视频需要更高播放权限","Signed in, but this video requires higher playback access"),(_,_,Some("LoginUnknown"),_)=>p.text("无法确认 B 站登录状态，请检查 Cookie 和网络","Could not verify Bilibili sign-in; check cookies and network"),(_,Some("Auth"),_,_)|(Some("NeedsAuth"),_,_,_)=>p.text("需要登录 Cookie","Sign-in cookies required"),(_,Some("Launcher"),_,_)=>p.text("请检查 yt-dlp 和 FFmpeg","Check yt-dlp and FFmpeg"),(_,Some("Folder"),_,_)=>p.text("下载目录不可用","Download folder unavailable"),(_,Some(_),_,_)=>p.text("下载失败，可重试","Download failed; you can retry"),(_,_,_,true)=>p.text("已回退到可用画质","Fell back to an available format"),(_,_,_,_) if t["max_height"].as_u64().is_some_and(|height| height<=480)=>p.text("当前最高可用清晰度为 480P，可能受到登录状态或视频权限限制","The highest available quality is 480p; sign-in status or video access may limit it"),(Some("Probing"),_,_,_)=>p.text("正在读取视频信息…","Reading video information…"),_=>""};(!hint.is_empty()).then(||view!{<small class="job-hint">{hint}</small>})})}
-    {move||(state.get()=="running"||percent().is_some()&&matches!(state.get().as_str(),"waiting"|"paused")).then(||view!{<div class="job-progress"><progress max="100" value=percent() aria-label=p.text("下载进度","Download progress")></progress><span>{percent().map(|n|format!("{n}%"))}</span><span class="job-speed">{row.with(|t|t["speed"].as_f64().map(|n|format!("{:.1} MiB/s",n/1_048_576.)))}</span></div>})}
+    {move||row.with(|t|{let hint=match (t["preview"].as_str(),t["error"].as_str(),t["cookie_issue"].as_str(),t["fallback"]==true){(_,_,Some("Decrypt"),_)=>p.text("无法解密浏览器 Cookie。请在下载设置中导入或粘贴 Netscape cookies.txt。","Could not decrypt browser cookies. Import or paste Netscape cookies.txt in Download settings."),(_,_,Some("Locked"),_)=>p.text("无法读取浏览器 Cookie 数据库。请完全退出浏览器后重试，或在下载设置中导入或粘贴 Netscape cookies.txt。","Could not read the browser cookie database. Quit the browser completely and retry, or import or paste Netscape cookies.txt in Download settings."),(_,_,Some("MissingProfile"),_)=>p.text("未找到所选浏览器配置。请在下载设置中重新检测并选择配置。","The selected browser profile was not found. Detect browsers again and choose a profile in Download settings."),(_,_,Some("Failed"),_)=>p.text("已找到浏览器配置，但未能读取 Cookie。请在下载设置中导入或粘贴 Netscape cookies.txt。","The browser profile was found, but its cookies could not be read. Import or paste Netscape cookies.txt in Download settings."),(_,_,Some("NotLoggedIn"),_)=>p.text("未获取到 B 站登录 Cookie，请重新登录或粘贴 Cookie","No signed-in Bilibili cookie; sign in again or paste cookies"),(_,_,Some("PreviewOnly"),_)=>p.text("当前仅能试看，登录 Cookie 可能无效或权限不足","Preview only; cookies may be invalid or access is restricted"),(_,_,Some("Restricted"),_)=>p.text("当前 Cookie 已登录，但该视频需要更高播放权限","Signed in, but this video requires higher playback access"),(_,_,Some("LoginUnknown"),_)=>p.text("无法确认 B 站登录状态，请检查 Cookie 和网络","Could not verify Bilibili sign-in; check cookies and network"),(_,Some("Auth"),_,_)|(Some("NeedsAuth"),_,_,_)=>p.text("需要登录 Cookie","Sign-in cookies required"),(_,Some("Launcher"),_,_)=>p.text("请检查 yt-dlp 和 FFmpeg","Check yt-dlp and FFmpeg"),(_,Some("Folder"),_,_)=>p.text("下载目录不可用","Download folder unavailable"),(_,Some(_),_,_)=>p.text("下载失败，可重试","Download failed; you can retry"),(_,_,_,true)=>p.text("已回退到可用画质","Fell back to an available format"),(_,_,_,_) if t["max_height"].as_u64().is_some_and(|height| height<=480)=>p.text("当前最高可用清晰度为 480P，可能受到登录状态或视频权限限制","The highest available quality is 480p; sign-in status or video access may limit it"),(Some("Probing"),_,_,_)=>p.text("正在读取视频信息…","Reading video information…"),_=>""};(!hint.is_empty()).then(||view!{<small class="job-hint">{hint}</small>})})}
+    {move || {
+        let status = state.get();
+        if !matches!(status.as_str(), "running" | "waiting" | "paused" | "stopping") {
+            return None;
+        }
+        let n = percent()?;
+        let speed = (status == "running").then(|| row.with(|t| t["speed"].as_f64())).flatten();
+        Some(view! {
+            <div class="job-progress">
+                <progress max="100" value=n aria-label=p.text("下载进度", "Download progress")></progress>
+                <span>{format!("{n}%")}</span>
+                {speed.map(|n| view! { <span class="job-speed">{format!("{:.1} MiB/s", n / 1_048_576.)}</span> })}
+            </div>
+        })
+    }}
     </div>
     <div class="job-side">
-    <span class="job-status" class:state-running=move||state.get()=="running" class:state-3=move||state.get()=="done" class:state-4=move||state.get()=="failed">{move||match state.get().as_str(){"running"=>p.text("下载中","Downloading"),"paused"=>p.text("已暂停","Paused"),"done"=>p.text("已完成","Completed"),"failed"=>p.text("失败","Failed"),"cancelled"=>p.text("已取消","Cancelled"),_=>p.text("等待中","Waiting")}}</span>
+    <span class="job-status" class:state-running=move||state.get()=="running" class:state-3=move||state.get()=="done" class:state-4=move||state.get()=="failed">{move||match state.get().as_str(){"running"=>p.text("下载中","Downloading"),"stopping"=>p.text("停止中","Stopping"),"paused"=>p.text("已暂停","Paused"),"done"=>p.text("已完成","Completed"),"failed"=>p.text("失败","Failed"),"cancelled"=>p.text("已取消","Cancelled"),_=>p.text("等待中","Waiting")}}</span>
     <Show when=move||!selecting.get()><div class="job-controls">
-    {move||{let items=match state.get().as_str(){"waiting"|"running"=>vec![("pause","暂停","Pause","M9 5v14m6-14v14"),("cancel","取消","Cancel","M6 6l12 12M18 6 6 18")],"paused"=>vec![("resume","恢复","Resume","m8 5 12 7-12 7z"),("cancel","取消","Cancel","M6 6l12 12M18 6 6 18")],"failed"=>vec![("retry","重试","Retry","M4 11a8 8 0 1 1 2 6M4 5v6h6"),("remove","移除","Remove","M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5")],_=>vec![("remove","移除","Remove","M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5")]};items.into_iter().map(|(op,z,en,path)|view!{<button type="button" class:remove-task=op=="remove" title=move||p.text(z,en) aria-label=move||p.text(z,en) on:click=move|_|d.operate(vec![id],op)><ActionIcon path=path/></button>}).collect_view()}}
-    {move||(state.get()=="done").then(||view!{<button type="button" title=move||p.text("打开目录","Open folder") aria-label=move||p.text("打开目录","Open folder") on:click=move|_|d.send(json!({"action":"open","id":id}))><ActionIcon path="M3 18V6h6l2 2h10v3M3 18l3-7h16l-3 7z"/></button>})}
-    {move||(!matches!(state.get().as_str(),"done"|"cancelled")&&row.with(|t|{let preview=t["preview"].as_str();matches!(preview,Some("Failed"|"NeedsAuth"))||preview==Some("Done")&&(t["cookie_issue"].is_string()||t["max_height"].as_u64().is_some_and(|height|height<=480))})).then(||view!{<button type="button" title=move||p.text("重试预览","Retry preview") aria-label=move||p.text("重试预览","Retry preview") on:click=move|_|d.operate(vec![id],"probe")><ActionIcon path="M20 7v5h-5m5 0a8 8 0 1 0-2.3 5.7"/></button>})}
+    {move || {
+        const REMOVE: (&str, &str, &str, &str) = (
+            "remove", "删除任务", "Remove task", "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5",
+        );
+        let actions = match state.get().as_str() {
+            "running" => vec![("pause", "暂停", "Pause", "M9 5v14m6-14v14")],
+            "paused" | "stopping" => vec![("resume", "继续", "Resume", "m8 5 12 7-12 7z"), REMOVE],
+            "done" => vec![("open", "打开目录", "Open folder", "M3 18V6h6l2 2h10v3M3 18l3-7h16l-3 7z"), REMOVE],
+            "failed" => vec![("retry", "重试", "Retry", "M4 11a8 8 0 1 1 2 6M4 5v6h6"), REMOVE],
+            _ => vec![REMOVE],
+        };
+        actions.into_iter().map(|(op, zh, en, path)| view! {
+            <button type="button" class:remove-task=op=="remove"
+                title=move || p.text(zh, en) aria-label=move || p.text(zh, en)
+                on:click=move |_| {
+                    if op == "open" {
+                        d.send(json!({"action":"open","id":id}));
+                    } else {
+                        d.operate(vec![id], op);
+                    }
+                }>
+                <ActionIcon path=path />
+            </button>
+        }).collect_view()
+    }}
     </div></Show>
     </div>
     </article>}

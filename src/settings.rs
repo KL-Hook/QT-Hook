@@ -4,16 +4,16 @@ use leptos_router::{NavigateOptions, hooks::use_navigate};
 use serde_json::{Value, json};
 
 const LANGS: [(&str, &str); 10] = [
-    ("zh", "简体中文"),
-    ("zh-Hant", "繁體中文"),
-    ("en", "English"),
-    ("ja", "日本語"),
-    ("de", "Deutsch"),
-    ("hi", "हिन्दी"),
-    ("fr", "Français"),
-    ("it", "Italiano"),
-    ("ru", "Русский"),
-    ("pt-BR", "Português (Brasil)"),
+    ("zh", "🇨🇳 简体中文"),
+    ("zh-Hant", "🇹🇼 繁體中文"),
+    ("en", "🇬🇧 English"),
+    ("ja", "🇯🇵 日本語"),
+    ("de", "🇩🇪 Deutsch"),
+    ("hi", "🇮🇳 हिन्दी"),
+    ("fr", "🇫🇷 Français"),
+    ("it", "🇮🇹 Italiano"),
+    ("ru", "🇷🇺 Русский"),
+    ("pt-BR", "🇧🇷 Português (Brasil)"),
 ];
 fn theme(p: Prefs, id: &str) -> &'static str {
     match id {
@@ -134,7 +134,6 @@ pub fn SettingsPage(dashboard: bool) -> impl IntoView {
     {toggle(p,"remember_window_size","记住窗口大小","Remember window size")}
     {toggle(p,"always_on_top","窗口置顶","Always on top")}
     {toggle(p,"show_tray","显示托盘图标","Show tray icon")}
-    {toggle(p,"start_minimized","启动时最小化","Start minimized")}
     <div class="row"><span>{move ||p.text("关闭时隐藏到托盘","Hide to tray on close")}</span><div class="value"><button role="switch" class="toggle" aria-label=move ||p.text("关闭时隐藏到托盘","Hide to tray on close") aria-checked=move ||(p.tray_active.get() && p.value("close_to_tray")==true).to_string() disabled=move ||p.disabled() || !p.tray_active.get() on:click=move |_|p.change("close_to_tray",json!(p.value("close_to_tray")!=true))></button></div></div>
     {move ||(!p.tray_active.get()).then(||view!{<p>{if p.value("show_tray")==false{p.text("托盘图标已关闭，关闭窗口将退出应用。","The tray icon is off. Closing the window quits the app.")}else{p.text("系统托盘不可用，关闭窗口将退出应用。","The system tray is unavailable. Closing the window quits the app.")}}</p>})}</section>
     })}
